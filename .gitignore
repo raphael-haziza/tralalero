@@ -1,9 +1,6 @@
 node_modules/
 .wrangler/
 .dev.vars
-# Old Supabase version (kept locally for the migration) and design-tool notes
+# Old Supabase version (kept locally for the migration) and the full-size logo
 legacy/
 logo.png
-DESIGN.md
-PRODUCT.md
-.impeccable/
