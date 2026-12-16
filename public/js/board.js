@@ -6,7 +6,7 @@ import {
 } from './store.js';
 import * as act from './actions.js';
 import { Icon, Avatar, Editable, MenuItem, autosize } from './ui.js';
-import { cls, ACCENTS, isHex, isHttpUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName } from './lib.js';
+import { cls, ACCENTS, isHex, isHttpUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName, mrNumber } from './lib.js';
 
 // ─── Drag and drop ───────────────────────────────────────────────────────────
 
@@ -215,6 +215,7 @@ function MainMenu() {
     <${MenuItem} icon="tag" onClick=${() => openDialog('settings')}>Étiquettes et membres<//>
     <${MenuItem} icon="file-arrow-up" onClick=${() => openDialog('import')}>Importer / Exporter<//>
     <${MenuItem} icon="clock-counter-clockwise" onClick=${() => togglePanel('activity')}>Activité<//>
+    <${MenuItem} icon="chart-line-up" onClick=${() => openDialog('bilan')}>Bilan<//>
     <${MenuItem} icon="trash" onClick=${() => openDialog('trash')}>Corbeille<//>
     <${MenuItem} icon="image" onClick=${() => openDialog('appearance')}>Apparence<//>
     <hr />
@@ -414,7 +415,7 @@ function Card({ card, done }) {
   const checked = checks.filter((c) => c.done).length;
   const comments = Object.keys(card.comments || {}).length;
   const selected = S.selected.has(card.id);
-  const hasMeta = Boolean(card.due || card.desc || comments || checks.length || members.length);
+  const hasMeta = Boolean(card.due || card.desc || comments || checks.length || members.length || card.mr);
   const open = () => (S.selecting ? toggleIn('selected', card.id) : openDialog('card', { id: card.id }));
 
   return html`<article
@@ -437,6 +438,7 @@ function Card({ card, done }) {
       ${comments > 0 && html`<span class="badge" title="Commentaires"><${Icon} name="chat-circle" />${comments}</span>`}
       ${checks.length > 0 &&
       html`<span class=${cls('badge', checked === checks.length && 'ok')} title="Sous-tâches"><${Icon} name="check-square" />${checked}/${checks.length}</span>`}
+      ${card.mr && html`<span class="badge" title="Merge request"><${Icon} name="git-merge" />${mrNumber(card.mr) && '!' + mrNumber(card.mr)}</span>`}
       ${members.length > 0 && html`<span class="avatars">${members.map((m) => html`<${Avatar} key=${m.id} member=${m} />`)}</span>`}
     </div>`}
   </article>`;

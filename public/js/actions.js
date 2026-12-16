@@ -7,10 +7,10 @@ import { describePlan } from './import.js';
 /** The current person's member id, or null when anonymous (or when their profile was deleted). */
 export const myId = () => (S.me && S.board?.memberById.has(S.me) ? S.me : null);
 
-/** An activity-log entry to append to a batch. */
-function log(text, cardId) {
+/** An activity-log entry to append to a batch. `extra` adds fields, e.g. `to` on moves (read by stats.js). */
+function log(text, cardId, extra) {
   const by = myId();
-  return { k: 'act:' + tid(), v: { text, ts: Date.now(), ...(by && { by }), ...(cardId && { card: cardId }) } };
+  return { k: 'act:' + tid(), v: { text, ts: Date.now(), ...(by && { by }), ...(cardId && { card: cardId }), ...extra } };
 }
 
 const lastPos = (items) => items.reduce((max, x) => Math.max(max, x.pos || 0), 0);
@@ -116,14 +116,17 @@ export function patchCard(card, patch, activity) {
   commit([{ k: 'card:' + card.id, p: patch }, ...(activity ? [log(activity, card.id)] : [])]);
 }
 
+/** The card-patch part of a move: its own history, which the Bilan reads (the activity log is capped). */
+const movedTo = (to) => ({ moves: { [tid()]: { to, ts: Date.now() } } });
+
 export function moveCard(id, listId, prevId, nextId) {
   const card = S.board.cards.get(id);
   const list = S.board.lists.find((l) => l.id === listId);
   if (!card || !list) return;
   const { pos, ops } = placement('card', list.cards, id, prevId, nextId);
-  ops.push({ k: 'card:' + id, p: { list: listId, pos } });
+  ops.push({ k: 'card:' + id, p: { list: listId, pos, ...(card.list !== listId && movedTo(listId)) } });
   if (card.list !== listId) {
-    ops.push(log(`a déplacé ${quote(card.title)} vers ${quote(list.title)}`, id));
+    ops.push(log(`a déplacé ${quote(card.title)} vers ${quote(list.title)}`, id, { to: listId }));
     if (isDoneTitle(list.title)) celebrate();
   }
   commit(ops);
@@ -135,8 +138,10 @@ export function sendCardsTo(cards, list) {
   if (!moving.length) return;
   let pos = lastPos(list.cards);
   commit([
-    ...moving.map((card) => ({ k: 'card:' + card.id, p: { list: list.id, pos: (pos += 1000) } })),
-    log(moving.length === 1 ? `a déplacé ${quote(moving[0].title)} vers ${quote(list.title)}` : `a déplacé ${moving.length} cartes vers ${quote(list.title)}`, moving.length === 1 && moving[0].id),
+    ...moving.map((card) => ({ k: 'card:' + card.id, p: { list: list.id, pos: (pos += 1000), ...movedTo(list.id) } })),
+    moving.length === 1
+      ? log(`a déplacé ${quote(moving[0].title)} vers ${quote(list.title)}`, moving[0].id, { to: list.id })
+      : log(`a déplacé ${moving.length} cartes vers ${quote(list.title)}`, null, { to: list.id, cards: moving.map((card) => card.id) }),
   ]);
   if (isDoneTitle(list.title)) celebrate();
 }

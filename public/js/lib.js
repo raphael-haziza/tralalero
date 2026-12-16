@@ -81,3 +81,13 @@ export const cls = (...names) => names.filter(Boolean).join(' ');
 
 /** "1 carte", "3 cartes". */
 export const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
+
+/** The number of a GitLab merge request from its address (`…/merge_requests/12` → '12'), or ''. */
+export const mrNumber = (url) => /\/merge_requests\/(\d+)/.exec(url || '')?.[1] || '';
+
+/** A file name for a download: `bilan-Projet-2026-12-16.png`. The date is the Paris calendar day. */
+export function fileName(prefix, title, ext, now = Date.now()) {
+  const stem = String(title || 'tralalero').replace(/[\\/:*?"<>|\s]+/g, ' ').trim() || 'tralalero';
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(now);
+  return `${prefix ? prefix + '-' : ''}${stem}-${date}.${ext}`;
+}

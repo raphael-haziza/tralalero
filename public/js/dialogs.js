@@ -2,9 +2,10 @@
 import { html, useState, useMemo, useEffect } from '../vendor/ui.js';
 import { S, set, openDialog, closeDialog, toast, setMe, setAppearance, recentBoards, forgetBoard } from './store.js';
 import * as act from './actions.js';
-import { planImport, describePlan, exportBoard, aiPrompt } from './import.js';
-import { Icon, Avatar, Editable, Dialog, DialogHead, Swatches, Toasts } from './ui.js';
-import { cls, isHttpUrl, fmtDay, fmtDateTime, BOARD_CODE, WALLPAPERS } from './lib.js';
+import { planImport, describePlan, exportBoard, exportMarkdown, aiPrompt } from './import.js';
+import { Icon, Avatar, Editable, Dialog, DialogHead, Swatches, Toasts, download } from './ui.js';
+import { BilanDialog } from './bilan.js';
+import { cls, isHttpUrl, fmtDay, fmtDateTime, fileName, BOARD_CODE, WALLPAPERS } from './lib.js';
 
 const copy = async (text, done) => {
   try {
@@ -16,6 +17,23 @@ const copy = async (text, done) => {
 };
 
 // ─── Landing ─────────────────────────────────────────────────────────────────
+
+/** Reads a backup file chosen by the user; null (and a message) when it is not one. */
+async function readBackupFile(file) {
+  try {
+    const backup = JSON.parse(await file.text());
+    if (backup?.format === 'tralalero-backup' && backup.rows?.meta) return backup;
+  } catch {}
+  toast('Ce fichier n’est pas une sauvegarde Tralalero.', { kind: 'error' });
+  return null;
+}
+
+/** Replaces board `id` with a backup (the chat stays). Resolves to true when it worked. */
+async function putBackup(id, backup) {
+  const res = await fetch(`/api/boards/${id}/backup`, { method: 'PUT', body: JSON.stringify(backup) }).catch(() => null);
+  if (!res?.ok) toast(res?.status === 413 ? 'Cette sauvegarde est trop lourde.' : 'La restauration a échoué.', { kind: 'error' });
+  return Boolean(res?.ok);
+}
 
 export function Landing() {
   const [busy, setBusy] = useState(false);
@@ -34,6 +52,20 @@ export function Landing() {
       toast('Impossible de créer le tableau. Vérifiez votre connexion.', { kind: 'error' });
       setBusy(false);
     }
+  };
+
+  // A deleted board comes back under its own code. One that still exists is restored from inside it.
+  const restore = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    const backup = file && (await readBackupFile(file));
+    if (!backup) return;
+    const id = String(backup.board || '');
+    if (!BOARD_CODE.test(id)) return toast('Ce fichier n’est pas une sauvegarde Tralalero.', { kind: 'error' });
+    const exists = await fetch(`/api/boards/${id}`).then((res) => res.ok, () => null);
+    if (exists === null) return toast('Impossible de joindre le serveur.', { kind: 'error' });
+    if (exists) return set({ notice: `Le tableau ${id} existe toujours : ouvrez-le, puis Importer / Exporter pour le restaurer.` });
+    if (await putBackup(id, backup)) location.hash = id;
   };
 
   return html`<main class="landing">
@@ -104,6 +136,10 @@ export function Landing() {
       <button type="button" class="btn primary big wide" disabled=${busy} onClick=${create}>
         <${Icon} name="plus" />${busy ? 'Création…' : 'Créer un nouveau tableau'}
       </button>
+      <label class="link center">
+        Restaurer un tableau supprimé…
+        <input type="file" accept=".json,application/json" class="sr-only" onChange=${restore} />
+      </label>
     </div>
   </main>`;
 }
@@ -364,13 +400,38 @@ function ImportDialog({ top, closing }) {
   const ready = Boolean(parts?.length);
   const message = !plan ? 'Collez du JSON pour voir ce qui sera importé.' : plan.error || (ready ? `Prêt à importer : ${parts.join(', ')}.` : 'Rien à importer dans ce JSON.');
 
-  const download = () => {
+  const saveJson = () => {
     const data = exportBoard(board, `${location.origin}/api/boards/${S.boardId}/img/`);
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-    link.download = `${(board.title || 'tralalero').replace(/[\\/:*?"<>|]+/g, ' ')}.json`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `${(board.title || 'tralalero').replace(/[\\/:*?"<>|]+/g, ' ')}.json`);
+  };
+  const saveMarkdown = () => download(new Blob([exportMarkdown(board)], { type: 'text/markdown' }), fileName('', board.title, 'md'));
+  const [saving, setSaving] = useState(false);
+  const saveBackup = async () => {
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/boards/${S.boardId}/backup`);
+      if (!res.ok) throw new Error();
+      download(await res.blob(), fileName('sauvegarde', board.title, 'json'));
+    } catch {
+      toast('La sauvegarde n’a pas pu être téléchargée.', { kind: 'error' });
+    }
+    setSaving(false);
+  };
+  const restore = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    const backup = file && (await readBackupFile(file));
+    if (!backup) return;
+    openDialog('confirm', {
+      title: 'Restaurer cette sauvegarde ?',
+      text: `Tout le tableau sera remplacé, pour tout le monde, par la sauvegarde du ${fmtDateTime(backup.ts) || 'fichier'}. La discussion ne change pas.`,
+      action: 'Restaurer',
+      run: async () => {
+        if (!(await putBackup(S.boardId, backup))) return;
+        closeDialog();
+        toast('Sauvegarde restaurée.');
+      },
+    });
   };
 
   return html`<${Dialog} label="Importer et exporter" top=${top} closing=${closing}>
@@ -419,8 +480,23 @@ function ImportDialog({ top, closing }) {
 
       <section class="field">
         <h3>Exporter</h3>
-        <p class="hint">Tout le tableau en JSON, réimportable ici ou ailleurs.</p>
-        <button type="button" class="btn" onClick=${download}><${Icon} name="download-simple" />Télécharger le tableau</button>
+        <p class="hint">Les cartes en JSON, à réimporter ici ou ailleurs, ou en Markdown, à lire sur GitLab.</p>
+        <div class="row wrap">
+          <button type="button" class="btn" onClick=${saveJson}><${Icon} name="download-simple" />Télécharger en JSON</button>
+          <button type="button" class="btn" onClick=${saveMarkdown}><${Icon} name="download-simple" />Télécharger en Markdown</button>
+        </div>
+      </section>
+
+      <section class="field">
+        <h3>Sauvegarde</h3>
+        <p class="hint">Tout le tableau, avec les images, l’historique et la corbeille, pour le retrouver tel quel. La discussion n’est pas incluse.</p>
+        <div class="row wrap">
+          <button type="button" class="btn" disabled=${saving} onClick=${saveBackup}><${Icon} name="download-simple" />${saving ? 'Préparation…' : 'Télécharger une sauvegarde complète'}</button>
+          <label class="btn">
+            <${Icon} name="upload-simple" />Restaurer une sauvegarde
+            <input type="file" accept=".json,application/json" class="sr-only" onChange=${restore} />
+          </label>
+        </div>
       </section>
     </div>
   <//>`;
@@ -493,4 +569,5 @@ export const DIALOGS = {
   appearance: AppearanceDialog,
   import: ImportDialog,
   confirm: ConfirmDialog,
+  bilan: BilanDialog,
 };

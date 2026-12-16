@@ -4,15 +4,19 @@
 // A board is a flat map of rows (key -> plain object):
 //   meta        { title, bg? }         bg: the board background, see WALLPAPERS in lib.js
 //   list:ID     { title, pos, accent? }
-//   card:ID     { list, pos, title, desc?, due?, cover?, labels?, members?, checks?, comments?, at }
+//   card:ID     { list, pos, title, desc?, due?, cover?, labels?, members?, checks?, comments?, mr?, moves?, at }
+//                 moves:    { [id]: { to, ts } }   every list change, kept on the card (the Bilan reads it)
 //                 labels/members: { [id]: true }
 //                 checks:   { [id]: { text, done, pos } }
 //                 comments: { [id]: { text, by, ai?, ts } }   ai: the assistant that wrote it (« Claude »)
 //                 cover:    { color } | { img } | { url }
+//                 mr:       the http(s) address of its merge request
 //   label:ID    { name, color, pos }
 //   member:ID   { name, initials, color, pos }
 //   chat:ID     { text, by, ai?, client, ts }  ID sorts by creation time
-//   act:ID      { text, by, ai?, ts, card? }  ID sorts by creation time
+//   act:ID      { text, by, ai?, ts, card?, to?, cards? }  ID sorts by creation time
+//                 moves: to = the target list id; cards = the ids when several cards moved at once.
+//                 Older moves have neither (see stats.js)
 //   shape:ID    { type, x, y, w, h, color, pos, text?, from?, to?, pts?, img?, url? }   the whiteboard
 //                 type: rect · ellipse · note · text · line · arrow · pen · image
 //                 line/arrow: from (x, y) to (x + w, y + h), or between shapes `from` and `to`

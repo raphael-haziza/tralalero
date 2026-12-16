@@ -28,6 +28,13 @@ export const Swatches = ({ value, onPick }) => html`
   </div>
 `;
 
+/** Saves a blob as a file through the browser's download. */
+export function download(blob, name) {
+  const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 /** Grows a textarea to fit its content. */
 export function autosize(el) {
   if (!el) return;

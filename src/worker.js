@@ -11,6 +11,8 @@
 //   POST   /api/boards/:id/mcp        MCP server for AI assistants (see src/mcp.js)
 //   GET    /api/boards/:id/trash      deleted cards and lists of the last days
 //   POST   /api/boards/:id/trash/:t   restore one of them (?as=<member id> for the activity log)
+//   GET    /api/boards/:id/backup     everything but the chat: rows, images, trash (see backup())
+//   PUT    /api/boards/:id/backup     replace the board with a backup, even a deleted one
 //
 // Presence: a browser sends {t:'here', who, card} (its member and the card it has open); the
 // object keeps it on the socket and sends everyone {t:'presence', people:[{who, card}]}.
@@ -28,6 +30,49 @@ const KEEP = { 'act:': 300, 'chat:': 500 }; // newest entries kept in each cappe
 // (a write holds the snapshot back until it is stored). Clients never see more than KEEP.
 const TRIM_SLACK = 50;
 const TRASH_MS = 7 * 864e5; // deleted cards and lists can be restored for a week
+const MAX_BACKUP = 32 << 20; // a whole board with its images, base64-encoded
+// The team chat is private: backups end up in the team's git repository, so they never carry it.
+const isChat = (k) => k.startsWith('chat:');
+const ID = /^[\w-]{1,40}$/;
+
+const toBase64 = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+};
+
+/** Checks a backup from an untrusted client. Returns the error, or the decoded parts to store. */
+function readBackup(backup) {
+  if (!isPlain(backup) || backup.format !== 'tralalero-backup' || backup.version !== 1) return { error: 'not a backup' };
+  const { rows, img, trash } = backup;
+  if (!isPlain(rows) || !isPlain(rows.meta) || !Array.isArray(img) || !Array.isArray(trash)) return { error: 'bad backup' };
+  const ops = Object.entries(rows).filter(([k]) => !isChat(k)).map(([k, v]) => ({ k, v }));
+  for (let i = 0; i < ops.length; i += 500) {
+    if (opsError(ops.slice(i, i + 500))) return { error: 'bad rows' };
+  }
+  if (ops.some((op) => JSON.stringify(op.v).length > MAX_ROW_CHARS)) return { error: 'row too large' };
+  const images = [];
+  for (const x of img) {
+    if (!isPlain(x) || !ID.test(x.id) || !IMAGE_TYPES.test(x.type) || typeof x.data !== 'string' || !Number.isFinite(x.ts)) return { error: 'bad image' };
+    let data;
+    try {
+      data = Uint8Array.from(atob(x.data), (c) => c.charCodeAt(0));
+    } catch {
+      return { error: 'bad image' };
+    }
+    if (!data.length || data.length > MAX_IMAGE) return { error: 'bad image' };
+    images.push([x.id, x.type, data.buffer, x.ts]);
+  }
+  const bin = [];
+  for (const x of trash) {
+    const ok = isPlain(x) && ID.test(x.id) && Number.isFinite(x.ts) && (x.by === null || ID.test(x.by)) && isPlain(x.rows) &&
+      Object.entries(x.rows).every(([k, v]) => /^(card|list):[\w-]{1,40}$/.test(k) && isPlain(v));
+    if (!ok) return { error: 'bad trash' };
+    bin.push([x.id, x.ts, x.by, JSON.stringify(x.rows)]);
+  }
+  return { ops, images, bin };
+}
 
 const json = (data, status = 200) => Response.json(data, { status });
 
@@ -176,13 +221,15 @@ export class Board extends DurableObject {
   }
 
   async fetch(request) {
-    const [, , , , sub, arg] = new URL(request.url).pathname.split('/');
+    const [, , , boardId, sub, arg] = new URL(request.url).pathname.split('/');
     const { method } = request;
 
     if (!sub) {
       if (method === 'GET') return this.exists() ? json({ ok: true }) : json({ error: 'not found' }, 404);
       if (method === 'PUT') return this.create(request);
       if (method === 'DELETE') return this.destroy();
+    } else if (sub === 'backup' && method === 'PUT') {
+      return this.restoreBackup(request);
     } else if (sub === 'ws' && request.headers.get('Upgrade') === 'websocket' && !this.exists()) {
       // Opening the socket directly saves the client a round trip; say "missing" and hang up.
       const { 0: client, 1: server } = new WebSocketPair();
@@ -204,6 +251,8 @@ export class Board extends DurableObject {
       return this.listTrash();
     } else if (sub === 'trash' && method === 'POST' && arg) {
       return this.restore(arg, this.member(request)?.id);
+    } else if (sub === 'backup' && method === 'GET') {
+      return this.backup(boardId);
     } else if (sub === 'img' && method === 'POST') {
       return this.putImage(request);
     } else if (sub === 'img' && method === 'GET' && arg) {
@@ -236,16 +285,68 @@ export class Board extends DurableObject {
     }
     if (!ops || !isPlain(rows.meta)) return json({ error: 'bad rows' }, 400);
 
-    this.sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID');
-    this.sql.exec(
-      'CREATE TABLE IF NOT EXISTS img (id TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, ts INTEGER NOT NULL)',
-    );
+    this.createTables();
     try {
       this.apply(ops);
     } catch (error) {
       return json({ error: error.message }, 400);
     }
     return json({ ok: true }, 201);
+  }
+
+  createTables() {
+    this.sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID');
+    this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS img (id TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, ts INTEGER NOT NULL)',
+    );
+  }
+
+  /** The whole board except its chat, lossless: every row, every stored image (base64) and the trash. */
+  backup(board) {
+    const rows = {};
+    for (const [k, v] of this.sql.exec('SELECT k, v FROM kv ORDER BY k').raw()) if (!isChat(k)) rows[k] = JSON.parse(v);
+    const img = this.sql.exec('SELECT id, type, data, ts FROM img ORDER BY id').toArray().map((x) => ({ ...x, data: toBase64(x.data) }));
+    let trash = [];
+    try {
+      trash = this.sql.exec('SELECT id, ts, by, rows FROM trash ORDER BY id').toArray().map((x) => ({ ...x, rows: JSON.parse(x.rows) }));
+    } catch {} // no trash table: nothing was ever deleted
+    return json({ format: 'tralalero-backup', version: 1, board, ts: Date.now(), rows, img, trash });
+  }
+
+  /**
+   * Replaces the board with a backup in one transaction: rows, images and trash. The chat is
+   * the one thing kept (and the one thing a backup cannot bring). Works on a deleted board too,
+   * which comes back under the same code. Connected browsers get the new snapshot at once.
+   */
+  async restoreBackup(request) {
+    let parts;
+    try {
+      const text = await request.text();
+      if (text.length > MAX_BACKUP) return json({ error: 'too large' }, 413);
+      parts = readBackup(JSON.parse(text));
+    } catch {
+      return json({ error: 'bad json' }, 400);
+    }
+    if (parts.error) return json({ error: parts.error }, 400);
+
+    this.createTables();
+    this.sql.exec('CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, by TEXT, rows TEXT NOT NULL)');
+    this.snap = null;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM kv WHERE k < 'chat:' OR k >= 'chat;'");
+      this.sql.exec('DELETE FROM img');
+      this.sql.exec('DELETE FROM trash');
+      for (const op of parts.ops) this.rows.set(op.k, op.v);
+      for (const x of parts.images) this.sql.exec('INSERT OR REPLACE INTO img (id, type, data, ts) VALUES (?, ?, ?, ?)', ...x);
+      for (const x of parts.bin) this.sql.exec('INSERT OR REPLACE INTO trash VALUES (?, ?, ?, ?)', ...x);
+    });
+    const snap = this.snapshot();
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(snap);
+      } catch {}
+    }
+    return json({ ok: true });
   }
 
   async destroy() {

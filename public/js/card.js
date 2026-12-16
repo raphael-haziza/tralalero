@@ -4,7 +4,7 @@ import { S, openDialog, closeDialog, openMenu, closeMenu, toast } from './store.
 import * as act from './actions.js';
 import { Icon, Avatar, Editable, Dialog, MenuItem, autosize } from './ui.js';
 import { Cover, coverUrl, Faces, othersHere } from './board.js';
-import { cls, ACCENTS, isHttpUrl, isDoneTitle, fmtDateTime, toLocalInput, byPos, authorName } from './lib.js';
+import { cls, ACCENTS, isHttpUrl, isDoneTitle, fmtDateTime, toLocalInput, byPos, authorName, mrNumber } from './lib.js';
 
 // ─── Markdown ────────────────────────────────────────────────────────────────
 
@@ -229,6 +229,26 @@ function MembersMenu({ id }) {
   `;
 }
 
+function MergeRequestMenu({ id }) {
+  const card = cardOf(id);
+  const field = useRef(null);
+  useEffect(() => void requestAnimationFrame(() => field.current?.focus()), []); // after the menu takes focus
+  if (!card) return null;
+  const save = (e) => {
+    e.preventDefault();
+    const url = e.target.elements.url.value.trim();
+    if (!isHttpUrl(url)) return toast('Le lien doit commencer par https://', { kind: 'error' });
+    closeMenu();
+    act.patchCard(card, { mr: url }, mrNumber(url) ? `a lié la merge request !${mrNumber(url)}` : 'a lié une merge request');
+  };
+  return html`
+    <div class="menu-label">Lien de la merge request</div>
+    <form class="menu-field" onSubmit=${save}>
+      <input name="url" type="url" class="input" placeholder="https://gitlab.com/…/merge_requests/12" aria-label="Lien de la merge request" ref=${field} />
+    </form>
+  `;
+}
+
 function MoreMenu({ id, onDelete }) {
   const card = cardOf(id);
   const [busy, setBusy] = useState(false);
@@ -307,6 +327,12 @@ function Props({ card }) {
       ${card.due &&
       html`<button type="button" class="prop-x" aria-label="Retirer l’échéance" onClick=${() => act.patchCard(card, { due: null })}><${Icon} name="x" /></button>`}
     </span>
+    ${card.mr
+      ? html`<span class="prop-wrap set">
+          <a class="prop" href=${card.mr} target="_blank" rel="noopener noreferrer" title=${card.mr}><${Icon} name="git-merge" />${mrNumber(card.mr) ? `MR !${mrNumber(card.mr)}` : 'MR'}</a>
+          <button type="button" class="prop-x" aria-label="Retirer la merge request" onClick=${() => act.patchCard(card, { mr: null })}><${Icon} name="x" /></button>
+        </span>`
+      : html`<button type="button" class="prop muted" onClick=${menu(MergeRequestMenu)}><${Icon} name="git-merge" />Merge request</button>`}
   </div>`;
 }
 

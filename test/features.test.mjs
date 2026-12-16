@@ -1,0 +1,182 @@
+// Checks for the Bilan figures, the Markdown export and merge-request links in JSON import/export.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { applyOp, opsError } from '../public/js/ops.js';
+import { byPos } from '../public/js/lib.js';
+import { planImport, exportBoard, exportMarkdown } from '../public/js/import.js';
+import { listRoles, moves, boardStats, fmtDuration } from '../public/js/stats.js';
+
+// The slice of store.derive() these features read: acts newest first, like the app.
+function boardOf(rows) {
+  const board = { title: rows.get('meta')?.title || '', lists: [], cards: new Map(), labels: [], members: [], chat: [], acts: [], labelById: new Map(), memberById: new Map() };
+  const lists = new Map();
+  for (const [key, row] of rows) {
+    const [type, id] = key.split(':');
+    if (type === 'list') lists.set(id, { id, ...row, cards: [] });
+    else if (type === 'card') board.cards.set(id, { id, ...row });
+    else if (type === 'label') board.labels.push({ id, ...row });
+    else if (type === 'member') board.members.push({ id, ...row });
+    else if (type === 'act') board.acts.push({ id, ...row });
+    else if (type === 'chat') board.chat.push({ id, ...row });
+  }
+  for (const card of board.cards.values()) lists.get(card.list)?.cards.push(card);
+  board.lists = [...lists.values()].sort(byPos);
+  board.lists.forEach((list) => list.cards.sort(byPos));
+  board.labels.sort(byPos).forEach((l) => board.labelById.set(l.id, l));
+  board.members.sort(byPos).forEach((m) => board.memberById.set(m.id, m));
+  board.acts.sort((a, b) => (a.id < b.id ? 1 : -1));
+  return board;
+}
+
+const H = 36e5;
+const DAY0 = Date.parse('2026-12-14T08:00:00Z'); // a Monday, 9:00 in Paris
+const at = (hours) => DAY0 + hours * H;
+let seq = 0;
+const act = (hours, v) => [`act:${String(++seq).padStart(6, '0')}`, { ts: at(hours), ...v }];
+
+/** A week-like board: four lists, three members, moves in both the old (text) and new (`to`) formats. */
+function sample() {
+  seq = 0;
+  return new Map([
+    ['meta', { title: 'SAE 3.01' }],
+    ['list:todo', { title: 'À faire', pos: 1000 }],
+    ['list:doing', { title: 'En cours', pos: 2000 }],
+    ['list:rev', { title: 'Revue de code', pos: 3000 }],
+    ['list:done', { title: 'Terminé', pos: 4000 }],
+    ['label:dev', { name: 'Dev', color: 'blue', pos: 1000 }],
+    ['member:marie', { name: 'Marie', initials: 'M', color: 'red', pos: 1000 }],
+    ['member:paul', { name: 'Paul', initials: 'P', color: 'blue', pos: 2000 }],
+    ['member:ines', { name: 'Inès', initials: 'I', color: 'teal', pos: 3000 }],
+    ['card:a', { list: 'done', pos: 1000, title: 'API', at: at(0), members: { marie: true, paul: true }, labels: { dev: true }, mr: 'https://gitlab.com/iut/sae/-/merge_requests/12', checks: { k1: { text: 'Routes', done: true, pos: 1 }, k2: { text: 'Tests', done: false, pos: 2 } }, comments: { c1: { text: 'MR prête\nà relire', ts: at(20), by: 'marie', ai: 'Claude' } }, due: '2026-12-18T17:00' }],
+    ['card:b', { list: 'done', pos: 2000, title: 'Login', at: at(0), members: { paul: true } }],
+    ['card:c', { list: 'rev', pos: 1000, title: 'Charte', at: at(1), members: { ines: true } }],
+    ['card:d', { list: 'doing', pos: 1000, title: 'BDD', at: at(26) }],
+    ['card:e', { list: 'todo', pos: 1000, title: 'Docs', at: at(27) }],
+    // a: old text-only rows (written before `to` existed); b: new rows, one of them a multi-card move.
+    act(0, { text: 'a créé la carte « API »', by: 'marie', card: 'a' }),
+    act(2, { text: 'a déplacé « API » vers « En cours »', by: 'marie', card: 'a' }),
+    act(10, { text: 'a déplacé « API » vers « Revue de code »', by: 'marie', card: 'a' }),
+    act(14, { text: 'a déplacé « API » vers « Terminé »', by: 'paul', card: 'a', ai: 'Claude' }),
+    act(3, { text: 'a déplacé 2 cartes vers « En cours »', by: 'paul', to: 'doing', cards: ['b', 'c'] }),
+    act(24, { text: 'a déplacé « Login » vers « Revue de code »', by: 'paul', card: 'b', to: 'rev' }),
+    act(28, { text: 'a déplacé « Login » vers « Terminé »', by: 'paul', card: 'b', to: 'done' }),
+    act(30, { text: 'a déplacé « Charte » vers « Revue de code »', by: 'ines', card: 'c', to: 'rev' }),
+    act(31, { text: 'a déplacé « Fantôme » vers « Terminé »', card: 'gone' }), // a deleted card
+    ['chat:x1', { text: 'Secret de l’équipe', ts: at(5), by: 'marie', client: 'z' }],
+  ]);
+}
+
+test('stats: list roles by title, with the last list as done when none says so', () => {
+  const roles = listRoles(boardOf(sample()).lists);
+  assert.deepEqual([[...roles.doing], [...roles.review], [...roles.done]], [['doing'], ['rev'], ['done']]);
+  const plain = listRoles([{ id: 'x', title: 'Idées' }, { id: 'y', title: 'Parcours' }, { id: 'z', title: 'Archive' }]);
+  assert.deepEqual([[...plain.doing], [...plain.done]], [[], ['z']], '« Parcours » is not « cours »; the last list is done');
+  assert.deepEqual([...listRoles([{ id: 'l', title: 'In progress' }, { id: 'v', title: 'Livré' }]).done], ['v']);
+});
+
+test('stats: moves read both the old text format and the new `to` field', () => {
+  const board = boardOf(sample());
+  const all = moves(board.acts, board.lists);
+  assert.deepEqual(all.filter((m) => m.card === 'a').map((m) => m.to), ['doing', 'rev', 'done'], 'old rows matched by list title');
+  assert.deepEqual(all.filter((m) => m.ts === at(3)).map((m) => m.card), ['b', 'c'], 'a multi-card move counts for each card');
+  assert.ok(!all.some((m) => m.ts === at(0)), 'card creation is not a move');
+});
+
+test('stats: figures, burn-up, per member and cards stuck in review', () => {
+  const now = at(60); // Wednesday 21:00 in Paris
+  const s = boardStats(boardOf(sample()), now);
+  assert.deepEqual([s.total, s.done, s.doing, s.review], [5, 2, 1, 1]);
+  // API: En cours at 2 h, done at 14 h → 12 h. Login: En cours at 3 h, done at 28 h → 25 h.
+  assert.equal(s.cycle, 18.5 * H);
+  // API: 4 h in review; Login: 4 h. Charte is still there, so it is not averaged in.
+  assert.equal(s.inReview, 4 * H);
+  assert.deepEqual(s.days.map((d) => [d.day, d.finished, d.done, d.total]), [
+    ['2026-12-14', 1, 1, 3],
+    ['2026-12-15', 1, 2, 5],
+    ['2026-12-16', 0, 2, 5],
+  ]);
+  assert.deepEqual(s.byMember.map((m) => [m.member.name, m.done]), [['Paul', 2], ['Marie', 1], ['Inès', 0]], 'a shared card counts for each member');
+  assert.deepEqual(s.stuck.map((x) => [x.card.title, x.since]), [['Charte', at(30)]]);
+  assert.equal(boardStats(boardOf(sample()), at(40)).stuck.length, 0, 'under 24 h in review is fine');
+  assert.equal(s.finishedAt.get('a'), at(14));
+});
+
+test('stats: a board with no history, and one whose done cards lost their moves', () => {
+  const empty = boardStats(boardOf(new Map([['meta', { title: 'Vide' }], ['list:l', { title: 'À faire', pos: 1 }]])), at(0));
+  assert.deepEqual([empty.total, empty.days.length, empty.cycle, empty.inReview], [0, 0, null, null]);
+  // The server keeps the newest 300 activity rows: a finished card may have no recorded arrival.
+  const rows = new Map([['meta', {}], ['list:t', { title: 'Terminé', pos: 1 }], ['card:x', { list: 't', pos: 1, title: 'X', at: at(0) }]]);
+  const s = boardStats(boardOf(rows), at(30));
+  assert.deepEqual([s.done, s.days[0].finished, s.finishedAt.size], [1, 1, 0], 'counted as done when created, with no « Terminé le »');
+});
+
+test('fmtDuration', () => {
+  assert.equal(fmtDuration(null), '—');
+  assert.equal(fmtDuration(20 * 6e4), '20 min');
+  assert.equal(fmtDuration(5 * H), '5 h');
+  assert.equal(fmtDuration(52 * H), '2 j 4 h');
+  assert.equal(fmtDuration(47.8 * H), '2 j');
+});
+
+test('Markdown export: lists, cards, comments and history, never the chat', () => {
+  const md = exportMarkdown(boardOf(sample()), Date.parse('2027-01-05T13:30:00Z'));
+  assert.match(md, /^# SAE 3\.01\n\nExporté de Tralalero le 5 janv\. 2027, 14 h 30\.\n/);
+  assert.match(md, /\n## À faire \(1\)\n\n### Docs\n/);
+  assert.ok(md.includes(`### API
+
+- Étiquettes : Dev
+- Responsables : Marie, Paul
+- Échéance : 18 déc. 2026, 17 h 00
+- Sous-tâches : 1/2
+- Merge request : [!12](https://gitlab.com/iut/sae/-/merge_requests/12)
+- Terminé le 14 déc. 2026, 23 h 00
+
+**Commentaires**
+
+- **Claude (Marie)**, 15 déc. 2026, 5 h 00 : MR prête
+  à relire
+`), md);
+  const history = md.slice(md.indexOf('## Historique'));
+  assert.match(history, /^## Historique\n\n- 14 déc\. 2026, 9 h 00 · Marie a créé la carte « API »\n- 14 déc\. 2026, 11 h 00 · Marie a déplacé « API » vers « En cours »\n/, 'oldest first, Paris time');
+  assert.match(history, /· Claude \(Paul\) a déplacé « API » vers « Terminé »/);
+  assert.match(history, /· Anonyme a déplacé « Fantôme »/);
+  assert.ok(!md.includes('Secret'), 'the team chat stays private');
+});
+
+test('merge requests: exported as mergeRequest and imported back', () => {
+  const rows = sample();
+  const exported = exportBoard(boardOf(rows));
+  const api = exported.columns.find((c) => c.title === 'Terminé').cards.find((c) => c.content === 'API');
+  assert.equal(api.mergeRequest, 'https://gitlab.com/iut/sae/-/merge_requests/12');
+  assert.ok(!('mergeRequest' in exported.columns[0].cards[0]), 'cards without one export no field');
+
+  const fresh = new Map([['meta', { title: 'Copie' }]]);
+  const plan = planImport(
+    [...exported.columns.flatMap((c) => c.cards.map((card) => ({ ...card, list: c.title }))), { content: 'Mauvais lien', merge_request: 'javascript:alert(1)' }, { content: 'Alias', merge_request: 'http://git.local/mr/3' }],
+    boardOf(fresh),
+  );
+  assert.equal(opsError(plan.ops), null);
+  plan.ops.forEach((op) => applyOp(fresh, op));
+  const cards = [...boardOf(fresh).cards.values()];
+  assert.equal(cards.find((c) => c.title === 'API').mr, 'https://gitlab.com/iut/sae/-/merge_requests/12');
+  assert.equal(cards.find((c) => c.title === 'Mauvais lien').mr, undefined, 'only http(s) links are kept');
+  assert.equal(cards.find((c) => c.title === 'Alias').mr, 'http://git.local/mr/3');
+});
+
+test('stats: moves kept on the card survive the activity cap, without double counting', () => {
+  const rows = new Map([
+    ['meta', {}],
+    ['list:d', { title: 'En cours', pos: 1 }],
+    ['list:t', { title: 'Terminé', pos: 2 }],
+    // No activity rows at all: only the card's own history.
+    ['card:x', { list: 't', pos: 1, title: 'X', at: at(0), moves: { a: { to: 'd', ts: at(2) }, b: { to: 't', ts: at(5) } } }],
+    // The same move both on the card and in the log, stamped a few ms apart.
+    ['card:y', { list: 't', pos: 2, title: 'Y', at: at(0), moves: { c: { to: 't', ts: at(6) + 3 } } }],
+    act(6, { text: 'a déplacé « Y » vers « Terminé »', card: 'y', to: 't' }),
+  ]);
+  const board = boardOf(rows);
+  const s = boardStats(board, at(30));
+  assert.equal(s.finishedAt.get('x'), at(5));
+  assert.equal(s.cycle, 3 * H);
+  assert.equal(moves(board.acts, board.lists, [...board.cards.values()]).filter((m) => m.card === 'y').length, 1);
+});

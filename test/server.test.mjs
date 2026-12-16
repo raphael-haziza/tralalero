@@ -380,3 +380,147 @@ test('a socket to a missing board is told so and closed', async () => {
   assert.deepEqual(await c.next(), { t: 'missing' });
   await new Promise((resolve) => (c.ws.onclose = resolve));
 });
+
+test('MCP: merge request links on cards, and moves that name their list', async () => {
+  await api('MRLNK1', { method: 'DELETE' });
+  await create('MRLNK1', { meta: { title: 'M' }, 'list:todo': { title: 'À faire', pos: 1000 }, 'list:done': { title: 'Terminé', pos: 2000 } });
+  let n = 0;
+  const call = async (name, args = {}) => {
+    const res = await api('MRLNK1/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }) });
+    const r = (await res.json()).result;
+    return { text: r.content[0].text, error: Boolean(r.isError) };
+  };
+  const mr = 'https://gitlab.com/iut/sae/-/merge_requests/12';
+  const created = await call('create_card', { list: 'À faire', title: 'API', merge_request: mr });
+  assert.ok(!created.error, created.text);
+  const id = created.text.match(/\[(\w+)\]/)[1];
+  assert.match((await call('get_board')).text, new RegExp(`API · merge request: ${mr}`));
+  assert.match((await call('get_card', { card: id })).text, /merge request: https:\/\/gitlab\.com/);
+
+  for (const bad of ['gitlab.com/x', 'javascript:alert(1)', 'ftp://x/y']) {
+    assert.ok((await call('update_card', { card: id, merge_request: bad })).error, bad);
+  }
+  assert.ok(!(await call('update_card', { card: id, merge_request: 'http://git.local/mr/3' })).error);
+  assert.match((await call('get_board')).text, /merge request: http:\/\/git\.local\/mr\/3/);
+  assert.ok(!(await call('update_card', { card: id, merge_request: '' })).error);
+  assert.ok(!/merge request/.test((await call('get_card', { card: id })).text), '"" clears it');
+
+  assert.ok(!(await call('move_card', { card: id, list: 'Terminé' })).error);
+  const sock = connect('MRLNK1');
+  const { rows } = await sock.next();
+  sock.ws.close();
+  const move = Object.values(rows).find((v) => /a déplacé/.test(v.text || ''));
+  assert.deepEqual([move.card, move.to], [id, 'done'], 'the move records its target list');
+});
+
+// ─── Backups ─────────────────────────────────────────────────────────────────
+
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0));
+
+/** A board with a bit of everything: lists, cards, a cover image, activity, chat and a trash entry. */
+async function fullBoard(id) {
+  await api(id, { method: 'DELETE' });
+  await create(id, {
+    meta: { title: 'Sauvegarde', bg: 'p:nuit' },
+    'list:a': { title: 'À faire', pos: 1000, accent: '#22c55e' },
+    'list:b': { title: 'Terminé', pos: 2000 },
+    'label:x': { name: 'Dev', color: 'blue', pos: 1000 },
+    'member:m': { name: 'Marie', initials: 'MA', color: 'red', pos: 1000 },
+    'card:1': { list: 'a', pos: 1000, title: 'Un', mr: 'https://gitlab.com/x/-/merge_requests/1', comments: { c: { text: 'ok', ts: 1, by: 'm' } } },
+    'card:2': { list: 'b', pos: 1000, title: 'Deux' },
+    'act:000000001aaaa': { text: 'a déplacé « Deux » vers « Terminé »', ts: 5, by: 'm', card: '2', to: 'b' },
+    'chat:000000001aaaa': { text: 'secret', ts: 6, by: 'm', client: 'z' },
+    'shape:s': { type: 'note', x: 0, y: 0, w: 180, h: 140, color: 'yellow', pos: 1000, text: 'Idée' },
+  });
+  const { id: img } = await (await api(`${id}/img`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: PNG })).json();
+  const c = connect(id);
+  await c.next();
+  c.send('cover', [{ k: 'card:1', p: { cover: { img } } }]);
+  await c.next();
+  c.send('del', [{ k: 'card:2', d: 1 }, { k: 'act:000000002aaaa', v: { text: 'a supprimé la carte « Deux »', ts: 7, by: 'm' } }]);
+  await c.next();
+  return { c, img };
+}
+
+const snapshot = async (id) => {
+  const c = connect(id);
+  const { rows } = await c.next();
+  c.ws.close();
+  return rows;
+};
+const withoutChat = (rows) => Object.fromEntries(Object.entries(rows).filter(([k]) => !k.startsWith('chat:')));
+
+test('backup: everything but the chat, restored as it was', async () => {
+  const { c, img } = await fullBoard('BACKU1');
+  const saved = await snapshot('BACKU1');
+  const backup = await (await api('BACKU1/backup')).json();
+  assert.deepEqual([backup.format, backup.version, backup.board], ['tralalero-backup', 1, 'BACKU1']);
+  assert.deepEqual(backup.rows, withoutChat(saved), 'every row, chat excepted');
+  assert.ok(!Object.keys(backup.rows).some((k) => k.startsWith('chat:')), 'the chat is private');
+  assert.deepEqual(backup.img.map((x) => [x.id, x.type, x.data]), [[img, 'image/png', btoa(String.fromCharCode(...PNG))]]);
+  assert.deepEqual(backup.trash.map((x) => Object.keys(x.rows)), [['card:2']]);
+
+  const next = async () => {
+    let msg;
+    do msg = await c.next();
+    while (msg.t === 'presence'); // the other sockets of this test coming and going
+    return msg;
+  };
+  // Things go wrong: a card is renamed, a list deleted, a shape added, someone chats.
+  c.send('oops', [{ k: 'card:1', p: { title: 'Cassé' } }, { k: 'list:b', d: 1 }, { k: 'shape:t', v: { type: 'rect', x: 1, y: 1, w: 1, h: 1, color: 'ink', pos: 2 } }]);
+  assert.equal((await next()).id, 'oops');
+  c.send('chat', [{ k: 'chat:000000003aaaa', v: { text: 'après', ts: 8, client: 'z' } }]);
+  assert.equal((await next()).id, 'chat');
+
+  const sneaky = { ...backup, rows: { ...backup.rows, 'chat:000000009zzzz': { text: 'injecté', ts: 9, client: 'z' } } };
+  assert.equal((await api('BACKU1/backup', { method: 'PUT', body: JSON.stringify(sneaky) })).status, 200);
+  const pushed = await next();
+  assert.equal(pushed.t, 'snap', 'open tabs get the restored board at once');
+  c.ws.close();
+
+  const now = await snapshot('BACKU1');
+  assert.deepEqual(withoutChat(now), backup.rows, 'rows are back exactly');
+  assert.deepEqual(Object.keys(now).filter((k) => k.startsWith('chat:')), ['chat:000000001aaaa', 'chat:000000003aaaa'], 'the chat on the board is kept; the backup cannot bring any');
+  assert.deepEqual(new Uint8Array(await (await api(`BACKU1/img/${img}`)).arrayBuffer()), PNG, 'images are back');
+  assert.deepEqual((await (await api('BACKU1/trash')).json()).map((t) => t.cards), [['Deux']], 'the trash is back');
+  assert.deepEqual(await (await api('BACKU1/backup')).json().then((b) => ({ ...b, ts: 0 })), { ...backup, ts: 0 }, 'a second backup is identical');
+});
+
+test('backup: refuses anything that is not a valid backup, and changes nothing', async () => {
+  const { c } = await fullBoard('BACKU2');
+  c.ws.close();
+  const backup = await (await api('BACKU2/backup')).json();
+  const before = await snapshot('BACKU2');
+  const bad = [
+    'pas du json',
+    { title: 'Export JSON', columns: [] }, // the card export, not a backup
+    { ...backup, format: 'autre' },
+    { ...backup, version: 2 },
+    { ...backup, rows: { ...backup.rows, meta: undefined } },
+    { ...backup, rows: { ...backup.rows, 'evil:1': {} } },
+    { ...backup, rows: { ...backup.rows, 'card:x': 'texte' } },
+    { ...backup, rows: { ...backup.rows, 'card:big': { title: 'x'.repeat(70000) } } },
+    { ...backup, img: [{ id: 'a', type: 'image/svg+xml', data: 'PHN2Zy8+', ts: 1 }] },
+    { ...backup, img: [{ id: 'a', type: 'image/png', data: '%%%', ts: 1 }] },
+    { ...backup, trash: [{ id: 't', ts: 1, by: null, rows: { 'meta': {} } }] },
+  ];
+  for (const body of bad) {
+    const res = await api('BACKU2/backup', { method: 'PUT', body: typeof body === 'string' ? body : JSON.stringify(body) });
+    assert.equal(res.status, 400, JSON.stringify(body).slice(0, 80));
+  }
+  assert.deepEqual(await snapshot('BACKU2'), before);
+});
+
+test('backup: a deleted board comes back under the same code', async () => {
+  const { c, img } = await fullBoard('BACKU3');
+  c.ws.close();
+  const backup = await (await api('BACKU3/backup')).json();
+  assert.equal((await api('BACKU3', { method: 'DELETE' })).status, 204);
+  assert.equal((await api('BACKU3')).status, 404);
+  assert.equal((await api('BACKU3/backup')).status, 404, 'nothing to back up');
+
+  assert.equal((await api('BACKU3/backup', { method: 'PUT', body: JSON.stringify(backup) })).status, 200);
+  assert.equal((await api('BACKU3')).status, 200);
+  assert.deepEqual(await snapshot('BACKU3'), backup.rows);
+  assert.equal((await api(`BACKU3/img/${img}`)).status, 200);
+});

@@ -7,11 +7,11 @@
 // The URL is the credential, like the board link itself: anyone with the code can already edit
 // the board. `as` makes the assistant act under that member's name in the activity log.
 // Deleting the whole board is left to people: it cannot be undone and takes everyone's work.
-import { uid, tid, initials, COLOR_KEYS, ACCENTS, WALLPAPERS } from '../public/js/lib.js';
+import { uid, tid, initials, isHttpUrl, COLOR_KEYS, ACCENTS, WALLPAPERS } from '../public/js/lib.js';
 import { opsError } from '../public/js/ops.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
-const LIMITS = { title: 200, desc: 20000, text: 5000, name: 60 };
+const LIMITS = { title: 200, desc: 20000, text: 5000, name: 60, url: 2000 };
 // List and cover colours are hex values in the app; assistants name them.
 const ACCENT_NAMES = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'gray'];
 
@@ -84,6 +84,7 @@ const TOOLS = [
         members: strs('Member names or ids to assign (optional).'),
         checklist: strs('Checklist items to add (optional).'),
         cover: str(`Cover: a colour (${ACCENT_NAMES.join(', ')}) or an https:// image address (optional).`),
+        merge_request: str('Link to the merge request (GitLab) or pull request for this card, http(s) (optional).'),
       },
       ['list', 'title'],
     ),
@@ -91,7 +92,7 @@ const TOOLS = [
   },
   {
     name: 'update_card',
-    description: 'Changes fields of a card. Only the fields given change; "" clears the due date, description or cover.',
+    description: 'Changes fields of a card. Only the fields given change; "" clears the due date, description, cover or merge request.',
     inputSchema: obj(
       {
         card: CARD,
@@ -99,6 +100,7 @@ const TOOLS = [
         description: str('New Markdown description (replaces the old one).'),
         due: str('Due date (YYYY-MM-DD or YYYY-MM-DDTHH:MM), or "" to clear it.'),
         cover: str(`A colour (${ACCENT_NAMES.join(', ')}), an https:// image address, or "" to remove the cover.`),
+        merge_request: str('Link to the merge request for this card (http or https), or "" to remove it.'),
         add_labels: strs('Label names or ids to add.'),
         remove_labels: strs('Label names or ids to remove.'),
         add_members: strs('Member names or ids to assign.'),
@@ -270,6 +272,12 @@ function accent(value) {
   return ACCENTS[i];
 }
 
+function mergeRequest(value) {
+  if (value === '') return null;
+  if (!isHttpUrl(value) || value.length > LIMITS.url) throw new ToolError('merge_request must be an http(s) address, or ""');
+  return value;
+}
+
 function cover(value) {
   if (value === '') return null;
   if (httpsUrl(value)) return { url: value, img: null, color: null };
@@ -363,6 +371,7 @@ function cardLine(card, b) {
     card.due && `due ${card.due}`,
     checks.length && `checklist ${checks.filter((c) => c.done).length}/${checks.length}`,
     Object.keys(card.comments || {}).length && `${Object.keys(card.comments).length} comments`,
+    card.mr && `merge request: ${card.mr}`,
   ].filter(Boolean);
   return `- [${card.id}] ${card.title}${bits.length ? ' · ' + bits.join(' · ') : ''}`;
 }
@@ -386,7 +395,7 @@ function run(board, name, args, me, ai) {
   const b = load(board);
   const ops = [];
   const by = { ...(me && { by: me.id }), ai }; // every row the assistant writes says who sent it
-  const log = (what, cardId) => ops.push({ k: 'act:' + tid(), v: { text: what, ts: Date.now(), ...by, ...(cardId && { card: cardId }) } });
+  const log = (what, cardId, extra) => ops.push({ k: 'act:' + tid(), v: { text: what, ts: Date.now(), ...by, ...(cardId && { card: cardId }), ...extra } });
   const card = (ref = args.card) => find(b.cards, ref, 'card', cardTitle);
   const memberName = (id) => b.members.find((m) => m.id === id)?.name || 'quelqu’un';
   const author = (row) => (row.ai ? `${row.ai} (${b.members.find((m) => m.id === row.by)?.name || 'anonyme'})` : memberName(row.by));
@@ -481,6 +490,7 @@ function run(board, name, args, me, ai) {
         ...(args.description && { desc: text(args.description, 'description', LIMITS.desc) }),
         ...(args.due && { due: dueDate(args.due) }),
         ...(args.cover && { cover: cover(args.cover) }),
+        ...(args.merge_request && { mr: mergeRequest(args.merge_request) }),
         ...(args.labels?.length && { labels: flags(findMany(b.labels, args.labels, 'label')) }),
         ...(args.members?.length && { members: flags(findMany(b.members, args.members, 'member')) }),
         ...(checks.length && { checks: Object.fromEntries(checks) }),
@@ -496,6 +506,7 @@ function run(board, name, args, me, ai) {
       if (args.description !== undefined) p.desc = args.description === '' ? null : text(args.description, 'description', LIMITS.desc);
       if (args.due !== undefined) p.due = dueDate(args.due);
       if (args.cover !== undefined) p.cover = cover(args.cover);
+      if (args.merge_request !== undefined) p.mr = mergeRequest(args.merge_request);
       const toggles = (field, add, remove, items, kind) => {
         const patch = {};
         for (const x of findMany(items, add, kind)) patch[x.id] = true;
@@ -517,8 +528,8 @@ function run(board, name, args, me, ai) {
         : args.position === 'top'
           ? posAfter(others, null)
           : lastPos(others);
-      ops.push({ k: 'card:' + c.id, p: { list: list.id, pos } });
-      if (c.list !== list.id) log(`a déplacé ${quote(c.title)} vers ${quote(list.title)}`, c.id);
+      ops.push({ k: 'card:' + c.id, p: { list: list.id, pos, ...(c.list !== list.id && { moves: { [tid()]: { to: list.id, ts: Date.now() } } }) } });
+      if (c.list !== list.id) log(`a déplacé ${quote(c.title)} vers ${quote(list.title)}`, c.id, { to: list.id });
       return done(`Moved ${quote(c.title)} to ${quote(list.title)}.`);
     }
     case 'add_comment': {

@@ -1,5 +1,5 @@
-// JSON import and export. Pure functions: they read a board and return data, so
-// they run the same in the browser and in tests.
+// JSON import and export, and the Markdown export. Pure functions: they read a board and
+// return data, so they run the same in the browser and in tests.
 //
 // Accepted input (all names are matched case-insensitively against the board):
 //   [ card, ... ]                                   flat list, each card names its `list`
@@ -11,8 +11,10 @@
 //   content|title|text · list|column|status · description|desc · dueDate|date|deadline
 //   labels|tags · members|users · coverColor|color|cardColor · coverImage|image|thumbnail|imageUrl
 //   listAccentColor|columnColor · checklists|checklist [{ text, done }] · comments [{ text, author, ts }]
+//   mergeRequest|merge_request (an http(s) address)
 import { isPlain } from './ops.js';
-import { uid, initials, isHex, isHttpUrl, toLocalInput, byPos, plural, COLOR_KEYS } from './lib.js';
+import { uid, initials, isHex, isHttpUrl, toLocalInput, byPos, plural, authorName, mrNumber, COLOR_KEYS } from './lib.js';
+import { boardStats } from './stats.js';
 
 const NAMED_COLORS = {
   red: '#ef4444', rouge: '#ef4444', orange: '#f97316', yellow: '#eab308', jaune: '#eab308',
@@ -147,6 +149,9 @@ export function planImport(data, board) {
       if (isHttpUrl(image)) row.cover = { url: image };
       else if (color) row.cover = { color };
 
+      const mr = text(raw.mergeRequest, raw.merge_request);
+      if (isHttpUrl(mr)) row.mr = mr;
+
       const labels = idSet(raw.labels ?? raw.tags, label);
       if (labels) row.labels = labels;
       const members = idSet(raw.members ?? raw.users, member);
@@ -209,6 +214,7 @@ export function exportBoard(board, imageBase = '') {
             members: names(card.members, board.memberById),
             coverColor: card.cover?.color,
             coverImage: card.cover?.url ?? (card.cover?.img && imageBase + card.cover.img),
+            mergeRequest: card.mr,
             checklists: Object.entries(card.checks || {})
               .map(([id, check]) => ({ id, ...check }))
               .sort(byPos)
@@ -221,6 +227,65 @@ export function exportBoard(board, imageBase = '') {
       }),
     ),
   };
+}
+
+// ─── Markdown ────────────────────────────────────────────────────────────────
+
+const parisParts = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const localParts = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+/** « 5 janv. 2027, 14 h 30 ». Times are shown in Europe/Paris; due dates are already local wall-clock times. */
+function fmtLong(value, fmt = parisParts) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const part = Object.fromEntries(fmt.formatToParts(date).map(({ type, value }) => [type, value]));
+  return `${part.day} ${part.month} ${part.year}, ${Number(part.hour)} h ${part.minute}`;
+}
+const fmtLocal = (value) => fmtLong(value, localParts);
+const oneLine = (value) => String(value).replace(/\s*\n\s*/g, ' ').trim();
+
+/**
+ * The board as a Markdown document, to read on GitLab or keep in a repository: every list with
+ * its cards, then the activity history, oldest first. The team chat is private and left out.
+ */
+export function exportMarkdown(board, now = Date.now()) {
+  const { finishedAt } = boardStats(board, now);
+  const names = (ids, byId) => Object.keys(ids || {}).map((id) => byId.get(id)?.name).filter(Boolean);
+  const out = [`# ${oneLine(board.title || 'Tableau sans titre')}`, '', `Exporté de Tralalero le ${fmtLong(now)}.`];
+
+  for (const list of board.lists) {
+    out.push('', `## ${oneLine(list.title)} (${list.cards.length})`);
+    if (!list.cards.length) out.push('', '_Aucune carte._');
+    for (const card of list.cards) {
+      const labels = names(card.labels, board.labelById);
+      const members = names(card.members, board.memberById);
+      const checks = Object.values(card.checks || {});
+      const facts = [
+        labels.length && `Étiquettes : ${labels.join(', ')}`,
+        members.length && `Responsables : ${members.join(', ')}`,
+        card.due && `Échéance : ${fmtLocal(card.due)}`,
+        checks.length && `Sous-tâches : ${checks.filter((c) => c.done).length}/${checks.length}`,
+        card.mr && `Merge request : [${mrNumber(card.mr) ? '!' + mrNumber(card.mr) : card.mr}](${card.mr})`,
+        finishedAt.has(card.id) && `Terminé le ${fmtLong(finishedAt.get(card.id))}`,
+      ].filter(Boolean);
+      out.push('', `### ${oneLine(card.title)}`);
+      if (facts.length) out.push('', ...facts.map((fact) => `- ${fact}`));
+      if (card.desc) out.push('', ...card.desc.trim().split('\n').map((line) => `> ${line}`.trimEnd()));
+      const comments = Object.values(card.comments || {}).sort((a, b) => a.ts - b.ts);
+      if (comments.length) {
+        out.push('', '**Commentaires**', '');
+        for (const comment of comments) {
+          const [first, ...rest] = comment.text.trim().split('\n');
+          out.push(`- **${authorName(comment, board.memberById.get(comment.by))}**, ${fmtLong(comment.ts)} : ${first}`, ...rest.map((line) => `  ${line}`.trimEnd()));
+        }
+      }
+    }
+  }
+
+  const history = [...board.acts].sort((a, b) => a.ts - b.ts);
+  out.push('', '## Historique', '');
+  if (!history.length) out.push('_Aucune activité._');
+  for (const act of history) out.push(`- ${fmtLong(act.ts)} · ${authorName(act, board.memberById.get(act.by))} ${oneLine(act.text)}`);
+  return out.join('\n') + '\n';
 }
 
 /** A prompt that makes an AI assistant produce importable JSON for this board. */

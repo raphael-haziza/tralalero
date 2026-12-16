@@ -10,6 +10,8 @@ Open a link, pick your name, and everyone sees every change as it happens. The i
 - Live sync, presence, a team chat and an activity log
 - A shared whiteboard: shapes, sticky notes, text, arrows, freehand drawing and images
 - Search, filters, bulk actions, a trash bin and JSON import/export
+- A merge request link on each card, a Markdown export for the team's repository, and full backups (everything but the chat) that bring a lost or deleted board back in one step
+- A « Bilan » of the project: key figures, a burn-up chart, cards done per day and per member, cards waiting in review, downloadable as an image
 - Glass design over photo wallpapers, light and dark themes
 - Works offline and installs on a phone's home screen
 - An MCP server per board: Claude, ChatGPT or Gemini can do everything a person can, signed as `Claude (Marie)`
