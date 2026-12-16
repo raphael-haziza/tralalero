@@ -32,6 +32,29 @@
 export const KEY_RE = /^(meta|(list|card|label|member|chat|act|shape):[\w-]{1,40})$/;
 export const MAX_ROW_CHARS = 64 * 1024;
 export const MAX_OPS = 1000;
+export const MAX_MESSAGE = 1 << 20; // characters in one WebSocket message
+
+/**
+ * Splits a change into batches the server accepts: at most 400 ops and half of MAX_MESSAGE each.
+ * A batch the server refuses as too long comes back without its id, so it would never leave the queue.
+ */
+export function toBatches(ops) {
+  const batches = [];
+  let batch = [];
+  let size = 0;
+  for (const op of ops) {
+    const length = JSON.stringify(op).length;
+    if (batch.length === 400 || (batch.length && size + length > MAX_MESSAGE / 2)) {
+      batches.push(batch);
+      batch = [];
+      size = 0;
+    }
+    batch.push(op);
+    size += length;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
 
 export const isPlain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 

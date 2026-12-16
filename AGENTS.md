@@ -6,7 +6,7 @@ Live boards are in daily use: every change must keep existing boards working.
 
 ## Commands
 
-- `npm run dev`: local server on http://localhost:8787 (demo board `#DEMO01`).
+- `npm run dev`: local server on http://localhost:8787 (create a board from the landing page; local boards persist in `.wrangler/`).
 - `npm test`: all checks (`node --test`, includes an end-to-end run of the Worker). Run before saying you are done.
 - `npm run vendor`: regenerates `public/vendor/*.js` and `public/js/icons.js`. Needed after adding a Phosphor icon to
   the list in `tools/vendor.mjs`; never edit `icons.js` by hand.

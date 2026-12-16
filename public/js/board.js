@@ -6,7 +6,7 @@ import {
 } from './store.js';
 import * as act from './actions.js';
 import { Icon, Avatar, Editable, MenuItem, autosize } from './ui.js';
-import { cls, ACCENTS, isHex, isHttpUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName, mrNumber } from './lib.js';
+import { cls, ACCENTS, accentLabel, isHex, isHttpsUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName, mrNumber } from './lib.js';
 
 // ─── Drag and drop ───────────────────────────────────────────────────────────
 
@@ -306,7 +306,7 @@ function List({ list }) {
       tabindex="0"
       title="Déplier la liste"
       onClick=${() => toggleCollapsed(list.id)}
-      onKeyDown=${(e) => e.key === 'Enter' && toggleCollapsed(list.id)}
+      onKeyDown=${(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleCollapsed(list.id))}
     >
       <${Icon} name="caret-right" />
       <span class="count">${list.cards.length}</span>
@@ -346,7 +346,7 @@ function ListMenu({ id }) {
     <div class="menu-label">Couleur de la liste</div>
     <div class="menu-swatches">
       ${ACCENTS.map(
-        (color) => html`<button type="button" key=${color} class=${cls('swatch', list.accent === color && 'on')} style=${`--c:${color}`} aria-label=${`Couleur ${color}`} onClick=${() => act.setListAccent(list, color)} />`,
+        (color) => html`<button type="button" key=${color} class=${cls('swatch', list.accent === color && 'on')} style=${`--c:${color}`} aria-label=${`Couleur ${accentLabel(color)}`} onClick=${() => act.setListAccent(list, color)} />`,
       )}
       <button type="button" class=${cls('swatch none', !list.accent && 'on')} aria-label="Aucune couleur" onClick=${() => act.setListAccent(list, null)}><${Icon} name="x" /></button>
     </div>
@@ -375,7 +375,7 @@ function Cards({ list, cards }) {
 export const coverUrl = (cover) =>
   typeof cover?.img === 'string' && /^[a-z0-9]{1,32}$/.test(cover.img)
     ? `/api/boards/${S.boardId}/img/${cover.img}`
-    : isHttpUrl(cover?.url)
+    : isHttpsUrl(cover?.url)
       ? cover.url
       : null;
 
@@ -425,7 +425,7 @@ function Card({ card, done }) {
     tabindex="0"
     aria-pressed=${S.selecting ? selected : undefined}
     onClick=${open}
-    onKeyDown=${(e) => e.key === 'Enter' && e.target === e.currentTarget && open()}
+    onKeyDown=${(e) => (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && (e.preventDefault(), open())}
   >
     <${Cover} cover=${card.cover} />
     ${S.selecting ? html`<span class="tickbox"><${Icon} name="check" /></span>` : html`<${Faces} members=${othersHere(card.id)} label="Ouverte par" />`}

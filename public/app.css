@@ -146,6 +146,7 @@ input, textarea { caret-color: var(--ink); }
 .i { width: 1.2em; height: 1.2em; fill: currentColor; flex: none; }
 .grow { flex: 1; min-width: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sr-only.focusable:focus-visible { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 
 * { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
 

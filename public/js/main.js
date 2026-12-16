@@ -129,7 +129,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !typing) {
     if (S.selecting) set({ selecting: false, selected: new Set() });
     else closePanel();
-  } else if (!typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+  } else if (!typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.target.closest?.('[role=tablist]')) {
     // The board and the whiteboard sit side by side: ← cards, → drawing.
     goTo(e.key === 'ArrowLeft' ? 'cards' : 'canvas');
   } else if (typing || S.view === 'canvas') {

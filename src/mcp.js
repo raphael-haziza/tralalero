@@ -7,8 +7,8 @@
 // The URL is the credential, like the board link itself: anyone with the code can already edit
 // the board. `as` makes the assistant act under that member's name in the activity log.
 // Deleting the whole board is left to people: it cannot be undone and takes everyone's work.
-import { uid, tid, initials, isHttpUrl, COLOR_KEYS, ACCENTS, WALLPAPERS } from '../public/js/lib.js';
-import { opsError } from '../public/js/ops.js';
+import { uid, tid, initials, isHttpUrl, isHttpsUrl, COLOR_KEYS, ACCENTS, WALLPAPERS, wallpaperOf } from '../public/js/lib.js';
+import { opsError, isPlain } from '../public/js/ops.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const LIMITS = { title: 200, desc: 20000, text: 5000, name: 60, url: 2000 };
@@ -257,14 +257,6 @@ function dueDate(value) {
   return value.length === 10 ? `${value}T09:00` : value; // the app's date inputs use local date-times
 }
 
-const httpsUrl = (value) => {
-  try {
-    return new URL(value).protocol === 'https:';
-  } catch {
-    return false;
-  }
-};
-
 function accent(value) {
   if (value === '') return null;
   const i = ACCENT_NAMES.indexOf(norm(value));
@@ -280,7 +272,7 @@ function mergeRequest(value) {
 
 function cover(value) {
   if (value === '') return null;
-  if (httpsUrl(value)) return { url: value, img: null, color: null };
+  if (isHttpsUrl(value)) return { url: value, img: null, color: null };
   return { color: accent(value), img: null, url: null };
 }
 
@@ -352,13 +344,15 @@ function find(items, ref, kind, nameOf = (x) => x.name) {
   throw new ToolError(`no ${kind} "${ref}". Existing: ${known || 'none'}`);
 }
 
-const findMany = (items, refs, kind, nameOf) => (refs || []).map((ref) => find(items, ref, kind, nameOf));
+/** A list argument. A lone value (brackets forgotten) is a list of one, never a string split into letters. */
+const many = (value) => (value == null ? [] : Array.isArray(value) ? value : [value]);
+const findMany = (items, refs, kind, nameOf) => many(refs).map((ref) => find(items, ref, kind, nameOf));
 const listTitle = (l) => l.title;
 const cardTitle = (c) => c.title;
 const itemText = (x) => x.text;
 
 function backgroundName(bg) {
-  const name = Object.keys(WALLPAPERS).find((k) => WALLPAPERS[k] === bg);
+  const name = Object.keys(WALLPAPERS).find((k) => WALLPAPERS[k] === wallpaperOf(bg));
   return name || (bg ? bg : `${Object.keys(WALLPAPERS)[0]} (default)`);
 }
 
@@ -446,7 +440,7 @@ function run(board, name, args, me, ai) {
       const p = {};
       if (args.title !== undefined) p.title = text(args.title, 'title', LIMITS.title);
       if (args.background !== undefined) {
-        const bg = WALLPAPERS[norm(args.background)] ?? (httpsUrl(args.background) ? args.background : null);
+        const bg = WALLPAPERS[norm(args.background)] ?? (isHttpsUrl(args.background) ? args.background : null);
         if (!bg) throw new ToolError(`background must be one of ${BACKGROUNDS.join(', ')}, or an https:// image address`);
         p.bg = bg;
       }
@@ -481,7 +475,7 @@ function run(board, name, args, me, ai) {
       const title = text(args.title, 'title', LIMITS.title);
       const id = uid();
       const flags = (items) => Object.fromEntries(items.map((x) => [x.id, true]));
-      const checks = (args.checklist || []).map((t, i) => [uid(), { text: text(t, 'checklist item', LIMITS.title), done: false, pos: (i + 1) * 1000 }]);
+      const checks = many(args.checklist).map((t, i) => [uid(), { text: text(t, 'checklist item', LIMITS.title), done: false, pos: (i + 1) * 1000 }]);
       const v = {
         list: list.id,
         pos: lastPos(b.cards.filter((c) => c.list === list.id)),
@@ -544,10 +538,12 @@ function run(board, name, args, me, ai) {
       const items = Object.entries(c.checks || {}).map(([id, x]) => ({ id, ...x }));
       const checks = {};
       let pos = Math.max(0, ...items.map((x) => x.pos || 0));
-      for (const t of args.add || []) checks[uid()] = { text: text(t, 'checklist item', LIMITS.title), done: false, pos: (pos += 1000) };
-      for (const x of findMany(items, args.complete, 'checklist item', itemText)) checks[x.id] = { done: true };
-      for (const x of findMany(items, args.reopen, 'checklist item', itemText)) checks[x.id] = { done: false };
-      for (const r of args.rename || []) checks[find(items, r?.item, 'checklist item', itemText).id] = { text: text(r.text, 'text', LIMITS.title) };
+      for (const t of many(args.add)) checks[uid()] = { text: text(t, 'checklist item', LIMITS.title), done: false, pos: (pos += 1000) };
+      // One item can be ticked and renamed in the same call: patches to it add up.
+      const patch = (id, change) => (checks[id] = { ...checks[id], ...change });
+      for (const x of findMany(items, args.complete, 'checklist item', itemText)) patch(x.id, { done: true });
+      for (const x of findMany(items, args.reopen, 'checklist item', itemText)) patch(x.id, { done: false });
+      for (const r of many(args.rename)) patch(find(items, r?.item, 'checklist item', itemText).id, { text: text(r?.text, 'text', LIMITS.title) });
       for (const x of findMany(items, args.remove, 'checklist item', itemText)) checks[x.id] = null;
       ops.push({ k: 'card:' + c.id, p: { checks: changes(checks, 'checklist') } });
       log('a mis à jour la checklist', c.id);
@@ -606,8 +602,8 @@ function run(board, name, args, me, ai) {
       return lines.join('\n');
     }
     case 'draw': {
-      const adds = args.add || [];
-      if (adds.length + (args.update || []).length + (args.delete || []).length > 300) throw new ToolError('at most 300 changes per call');
+      const adds = many(args.add);
+      if (adds.length + many(args.update).length + many(args.delete).length > 300) throw new ToolError('at most 300 changes per call');
       const refs = new Map(adds.filter((a) => a.ref).map((a) => [String(a.ref), uid()]));
       const ids = new Set(b.shapes.map((s) => s.id));
       const shape = (ref) => {
@@ -652,7 +648,7 @@ function run(board, name, args, me, ai) {
           Object.assign(v, { x: mx, y: my, w: Math.max(...flat.map((p) => p[0])) - mx, h: Math.max(...flat.map((p) => p[1])) - my, pts: flat.flatMap((p) => [p[0] - mx, p[1] - my]) });
         } else {
           if (a.type === 'image') {
-            if (!httpsUrl(a.url)) throw new ToolError('image needs an https url');
+            if (!isHttpsUrl(a.url)) throw new ToolError('image needs an https url');
             v.url = a.url;
           }
           const [dw, dh] = SHAPE_SIZE[a.type];
@@ -670,7 +666,7 @@ function run(board, name, args, me, ai) {
         ops.push({ k: 'shape:' + id, v });
         added.push(a.ref ? `${a.ref}=[${id}]` : `[${id}]`);
       }
-      for (const u of args.update || []) {
+      for (const u of many(args.update)) {
         const id = shape(u.shape);
         const p = {};
         for (const f of ['x', 'y', 'w', 'h']) if (u[f] !== undefined) p[f] = num(u[f], f);
@@ -680,9 +676,9 @@ function run(board, name, args, me, ai) {
         if (u.to !== undefined) p.to = u.to === '' ? null : shape(u.to);
         ops.push({ k: 'shape:' + id, p: changes(p, 'shape') });
       }
-      for (const ref of args.delete || []) ops.push({ k: 'shape:' + shape(ref), d: 1 });
+      for (const ref of many(args.delete)) ops.push({ k: 'shape:' + shape(ref), d: 1 });
       if (!ops.length) throw new ToolError('nothing to draw');
-      const parts = [added.length && `added ${added.join(', ')}`, args.update?.length && `updated ${args.update.length}`, args.delete?.length && `deleted ${args.delete.length}`];
+      const parts = [added.length && `added ${added.join(', ')}`, many(args.update).length && `updated ${many(args.update).length}`, many(args.delete).length && `deleted ${many(args.delete).length}`];
       return done(`Whiteboard: ${parts.filter(Boolean).join('; ')}.`);
     }
     case 'delete': {
@@ -724,8 +720,8 @@ function run(board, name, args, me, ai) {
   }
 }
 
-/** Answers one HTTP request to /mcp. `board` is the Durable Object, `me` the member or null. */
-export async function handleMcp(board, request, me) {
+/** Answers one HTTP request to /mcp. `board` is the Durable Object, `me` the member or null, `body` the request body read by the Worker (size-capped). */
+export async function handleMcp(board, request, me, body) {
   // Stateless: the session id handed out at `initialize` is just the assistant's name, so every
   // later request says who is calling. Plain JSON-RPC without a session counts as « IA ».
   let ai = 'IA';
@@ -735,7 +731,7 @@ export async function handleMcp(board, request, me) {
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
   let msg;
   try {
-    msg = await request.json();
+    msg = JSON.parse(body);
   } catch {
     return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }, { status: 400 });
   }
@@ -767,7 +763,8 @@ async function answer(board, msg, me, ai) {
     case 'tools/list':
       return ok({ tools: TOOLS });
     case 'tools/call': {
-      const { name, arguments: args = {} } = msg.params || {};
+      const name = msg.params?.name;
+      const args = isPlain(msg.params?.arguments) ? msg.params.arguments : {};
       try {
         const out = run(board, name, args, me, ai);
         if (typeof out === 'string') return ok({ content: [{ type: 'text', text: out }] });
@@ -776,7 +773,8 @@ async function answer(board, msg, me, ai) {
         board.commit(out.ops);
         return ok({ content: [{ type: 'text', text: out.reply }] });
       } catch (error) {
-        if (!(error instanceof ToolError) && !/row too large/.test(error.message)) throw error;
+        // Reported to the assistant, so it can correct its call, rather than failing the request.
+        if (!(error instanceof ToolError) && !/row too large/.test(error.message)) console.error('mcp', name, error);
         return ok({ content: [{ type: 'text', text: `Error: ${error.message}` }], isError: true });
       }
     }

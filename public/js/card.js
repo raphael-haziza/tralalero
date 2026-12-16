@@ -4,7 +4,7 @@ import { S, openDialog, closeDialog, openMenu, closeMenu, toast } from './store.
 import * as act from './actions.js';
 import { Icon, Avatar, Editable, Dialog, MenuItem, autosize } from './ui.js';
 import { Cover, coverUrl, Faces, othersHere } from './board.js';
-import { cls, ACCENTS, isHttpUrl, isDoneTitle, fmtDateTime, toLocalInput, byPos, authorName, mrNumber } from './lib.js';
+import { cls, ACCENTS, accentLabel, isHttpUrl, isHttpsUrl, isDoneTitle, fmtDateTime, toLocalInput, byPos, authorName, mrNumber } from './lib.js';
 
 // ─── Markdown ────────────────────────────────────────────────────────────────
 
@@ -47,9 +47,11 @@ function Description({ card }) {
 
   if (!editing) {
     const edit = () => setDraft(card.desc || '');
+    // A click edits, unless it follows a link or ends a text selection. Keyboard users get a button.
     return html`<section class="field">
       ${card.desc
-        ? html`<${Markdown} text=${card.desc} onClick=${(e) => !e.target.closest('a') && edit()} />`
+        ? html`<button type="button" class="ghost-link sr-only focusable" onClick=${edit}><${Icon} name="pencil-simple" />Modifier la description</button>
+            <${Markdown} text=${card.desc} onClick=${(e) => !e.target.closest('a') && getSelection().isCollapsed && edit()} />`
         : html`<button type="button" class="ghost-link" onClick=${edit}><${Icon} name="text-align-left" />Ajouter une description</button>`}
     </section>`;
   }
@@ -69,7 +71,10 @@ function Description({ card }) {
       aria-label="Description"
       value=${draft}
       onInput=${(e) => (setDraft(e.target.value), autosize(e.target))}
-      onBlur=${save}
+      onBlur=${(e) => {
+        if (e.relatedTarget?.dataset.cancel) cancelled.current = true; // tabbed to « Annuler »
+        save();
+      }}
       onKeyDown=${(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -82,7 +87,7 @@ function Description({ card }) {
     />
     <div class="row">
       <button type="button" class="btn primary">Enregistrer</button>
-      <button type="button" class="btn" onPointerDown=${() => (cancelled.current = true)}>Annuler</button>
+      <button type="button" class="btn" data-cancel="1" onPointerDown=${() => (cancelled.current = true)}>Annuler</button>
       <span class="hint push">Markdown</span>
     </div>
   </section>`;
@@ -270,7 +275,7 @@ function MoreMenu({ id, onDelete }) {
     e.preventDefault();
     const field = e.target.elements.url;
     const url = field.value.trim();
-    if (!isHttpUrl(url)) return toast('L’adresse doit commencer par https://', { kind: 'error' });
+    if (!isHttpsUrl(url)) return toast('L’adresse doit commencer par https://', { kind: 'error' });
     setCover({ url, img: null, color: null });
     field.value = '';
   };
@@ -278,7 +283,7 @@ function MoreMenu({ id, onDelete }) {
     <div class="menu-label">Couverture</div>
     <div class="menu-swatches">
       ${ACCENTS.map(
-        (color) => html`<button type="button" key=${color} class=${cls('swatch', card.cover?.color === color && 'on')} style=${`--c:${color}`} aria-label=${`Couverture ${color}`} onClick=${() => setCover({ color, img: null, url: null })} />`,
+        (color) => html`<button type="button" key=${color} class=${cls('swatch', card.cover?.color === color && 'on')} style=${`--c:${color}`} aria-label=${`Couverture ${accentLabel(color)}`} onClick=${() => setCover({ color, img: null, url: null })} />`,
       )}
       <button type="button" class=${cls('swatch none', !card.cover && 'on')} aria-label="Retirer la couverture" onClick=${() => setCover(null)}><${Icon} name="x" /></button>
     </div>
@@ -327,7 +332,7 @@ function Props({ card }) {
       ${card.due &&
       html`<button type="button" class="prop-x" aria-label="Retirer l’échéance" onClick=${() => act.patchCard(card, { due: null })}><${Icon} name="x" /></button>`}
     </span>
-    ${card.mr
+    ${isHttpUrl(card.mr)
       ? html`<span class="prop-wrap set">
           <a class="prop" href=${card.mr} target="_blank" rel="noopener noreferrer" title=${card.mr}><${Icon} name="git-merge" />${mrNumber(card.mr) ? `MR !${mrNumber(card.mr)}` : 'MR'}</a>
           <button type="button" class="prop-x" aria-label="Retirer la merge request" onClick=${() => act.patchCard(card, { mr: null })}><${Icon} name="x" /></button>

@@ -1,9 +1,11 @@
 // Checks for the pure logic: op semantics, the optimistic replica, ordering, import/export, migration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyOp, mergePatch, opsError } from '../public/js/ops.js';
+import { readFileSync } from 'node:fs';
+import { posix } from 'node:path';
+import { applyOp, mergePatch, opsError, toBatches, MAX_MESSAGE } from '../public/js/ops.js';
 import { createReplica } from '../public/js/replica.js';
-import { between, byPos, initials, isDoneTitle, toLocalInput } from '../public/js/lib.js';
+import { between, byPos, initials, isDoneTitle, isHttpsUrl, toLocalInput, wallpaperOf, WALLPAPERS } from '../public/js/lib.js';
 import { planImport, exportBoard, describePlan } from '../public/js/import.js';
 import { convertBoard } from '../tools/migrate-supabase.mjs';
 
@@ -89,6 +91,8 @@ test('replica: a refused batch is rolled back; a snapshot replays what is still 
 });
 
 test('helpers', () => {
+  assert.deepEqual(['https://a.b/c.png', 'http://a.b/c.png', 'javascript:x', 'https:// a'].map(isHttpsUrl), [true, false, false, false], 'images: https only');
+  assert.deepEqual([WALLPAPERS.prisme, 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=2400&q=75&auto=format&fit=crop', 'p:nuit', undefined].map(wallpaperOf), ['p:prisme', 'p:prisme', 'p:nuit', undefined], 'Prisme by its old address is the bundled one');
   assert.equal(between(undefined, undefined), 1000);
   assert.equal(between(1000, undefined), 2000);
   assert.equal(between(undefined, 1000), 0);
@@ -198,4 +202,33 @@ test('migration: an old Supabase board converts to rows the server accepts', () 
   assert.equal(keys.filter((k) => k.startsWith('act:')).length, 2);
   const chat = rows[keys.find((k) => k.startsWith('chat:'))];
   assert.deepEqual(chat, { text: 'coucou', ts: Date.parse('2026-01-02T10:00:00.000Z'), client: 'client-x', by: 'm1' });
+});
+
+test('a big change is split into batches the server accepts', () => {
+  const card = (i, desc) => ({ k: `card:c${i}`, v: { list: 'l', pos: i, title: `Carte ${i}`, desc } });
+  // 300 cards with long descriptions: few enough ops for one batch, far too long for one message.
+  const ops = Array.from({ length: 300 }, (_, i) => card(i, 'x'.repeat(10000)));
+  const batches = toBatches(ops);
+  assert.ok(batches.length > 1);
+  for (const batch of batches) assert.ok(JSON.stringify({ t: 'ops', id: 'abcdefghij', ops: batch }).length < MAX_MESSAGE);
+  assert.deepEqual(batches.flat(), ops, 'every op, in order');
+
+  const small = Array.from({ length: 1000 }, (_, i) => card(i));
+  assert.deepEqual(toBatches(small).map((b) => b.length), [400, 400, 200], 'at most 400 ops each');
+  assert.deepEqual(toBatches([]), []);
+});
+
+test('index.html preloads every module the app imports at start', () => {
+  const read = (file) => readFileSync(new URL(`../public/${file}`, import.meta.url), 'utf8');
+  const needed = new Set();
+  const walk = (file) => {
+    for (const [, spec] of read(file).matchAll(/^\s*(?:import|export)\s[^;]*?from\s+'([^']+)'/gm)) {
+      const next = posix.join(posix.dirname(file), spec);
+      if (!needed.has(next)) needed.add(next), walk(next);
+    }
+  };
+  walk('js/main.js');
+  const preloaded = new Set([...read('index.html').matchAll(/rel="modulepreload" href="([^"]+)"/g)].map((m) => m[1]));
+  assert.deepEqual([...needed].filter((f) => !preloaded.has(f)), [], 'missing from index.html');
+  assert.deepEqual([...preloaded].filter((f) => !needed.has(f)), [], 'no longer imported');
 });

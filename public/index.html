@@ -5,6 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Tralalero</title>
   <meta name="description" content="Tralalero, le kanban d’équipe en direct.">
+  <!-- What a shared board link shows in a chat app. Every link is this page: the board is in the #. -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Tralalero">
+  <meta property="og:title" content="Tralalero">
+  <meta property="og:description" content="Le kanban d’équipe, en direct : cartes, tableau blanc et discussion partagés.">
+  <meta property="og:locale" content="fr_FR">
+  <!-- Absolute, as previews require: the live site's address. A JPEG under 300 KB, so WhatsApp shows it too. -->
+  <meta property="og:image" content="https://tralalero.raphael-haziza22.workers.dev/share.jpg">
+  <meta property="og:image:width" content="512">
+  <meta property="og:image:height" content="512">
+  <meta property="og:image:alt" content="Le logo de Tralalero : un requin en baskets">
+  <meta name="twitter:card" content="summary">
   <meta name="theme-color" content="#ffffff">
   <link rel="icon" type="image/png" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
@@ -12,10 +24,24 @@
   <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="app.css">
   <script src="js/theme.js"></script>
+  <!-- Every module main.js imports, so they load at once instead of one level of imports at a time.
+       test/logic.test.mjs checks this list against the imports. -->
   <link rel="modulepreload" href="vendor/ui.js">
   <link rel="modulepreload" href="vendor/sortable.js">
   <link rel="modulepreload" href="js/store.js">
   <link rel="modulepreload" href="js/board.js">
+  <link rel="modulepreload" href="js/canvas.js">
+  <link rel="modulepreload" href="js/card.js">
+  <link rel="modulepreload" href="js/dialogs.js">
+  <link rel="modulepreload" href="js/ui.js">
+  <link rel="modulepreload" href="js/lib.js">
+  <link rel="modulepreload" href="js/ops.js">
+  <link rel="modulepreload" href="js/replica.js">
+  <link rel="modulepreload" href="js/actions.js">
+  <link rel="modulepreload" href="js/import.js">
+  <link rel="modulepreload" href="js/bilan.js">
+  <link rel="modulepreload" href="js/stats.js">
+  <link rel="modulepreload" href="js/icons.js">
   <script type="module" src="js/main.js"></script>
 </head>
 <body>

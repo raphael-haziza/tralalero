@@ -58,18 +58,27 @@ const welcomeRows = () => {
   };
 };
 
-/** Creates a board on the server and returns its code. */
+/** What the server's 429 means: this address sent too many requests this minute (src/worker.js). */
+export const TOO_FAST = 'Trop de requêtes d’un coup. Réessayez dans une minute.';
+
+/** Creates a board on the server and returns its code. Throws an error with the server's `status` (0: offline). */
 export async function createBoard() {
+  let status = 0;
   for (let attempt = 0; attempt < 5; attempt++) {
     const id = boardCode();
-    const res = await fetch(`/api/boards/${id}`, { method: 'PUT', body: JSON.stringify({ rows: welcomeRows() }) });
-    if (res.status === 201) return id;
-    if (res.status !== 409) break; // 409: code already taken, try another
+    const res = await fetch(`/api/boards/${id}`, { method: 'PUT', body: JSON.stringify({ rows: welcomeRows() }) }).catch(() => null);
+    status = res?.status ?? 0;
+    if (status === 201) return id;
+    if (status !== 409) break; // 409: code already taken, try another
   }
-  throw new Error('create failed');
+  throw Object.assign(new Error('create failed'), { status });
 }
 
-export const deleteBoard = () => fetch(`/api/boards/${S.boardId}`, { method: 'DELETE' });
+/** Everyone, this browser included, leaves when the server says the board is gone; here only a failure shows. */
+export async function deleteBoard() {
+  const res = await fetch(`/api/boards/${S.boardId}`, { method: 'DELETE' }).catch(() => null);
+  if (!res?.ok) toast(res?.status === 429 ? TOO_FAST : 'Le tableau n’a pas pu être supprimé.', { kind: 'error' });
+}
 
 export const setTitle = (title) => commit([{ k: 'meta', p: { title } }]);
 
@@ -153,8 +162,10 @@ export function deleteCards(cards) {
     ...cards.map((card) => ({ k: 'card:' + card.id, d: 1 })),
     log(one ? `a supprimé la carte ${quote(cards[0].title)}` : `a supprimé ${cards.length} cartes`),
   ]);
+  // A card whose list was deleted meanwhile comes back in the first list, as from the trash.
+  const home = (card) => (S.board.lists.some((l) => l.id === card.list) ? card.list : S.board.lists[0]?.id);
   toast(one ? 'Carte supprimée' : `${cards.length} cartes supprimées`, {
-    action: { label: 'Annuler', run: () => commit(cards.map((card) => ({ k: 'card:' + card.id, v: rowOf(card) }))) },
+    action: { label: 'Annuler', run: () => commit(cards.filter(home).map((card) => ({ k: 'card:' + card.id, v: { ...rowOf(card), list: home(card) } }))) },
   });
 }
 
@@ -199,7 +210,8 @@ export async function uploadCover(card, file) {
 /** Shrinks an image in the browser and uploads it to the board. Returns its id and size. */
 export async function uploadImage(file) {
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, 1280 / bitmap.width);
+  // The longest side, not just the width: a long screenshot would otherwise stay over the 1 MB limit.
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
   const canvas = Object.assign(document.createElement('canvas'), {
     width: Math.round(bitmap.width * scale),
     height: Math.round(bitmap.height * scale),

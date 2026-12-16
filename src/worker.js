@@ -14,14 +14,15 @@
 //   GET    /api/boards/:id/backup     everything but the chat: rows, images, trash (see backup())
 //   PUT    /api/boards/:id/backup     replace the board with a backup, even a deleted one
 //
+// Any of them but an image read answers 429 to an address sending too many in a minute.
+//
 // Presence: a browser sends {t:'here', who, card} (its member and the card it has open); the
 // object keeps it on the socket and sends everyone {t:'presence', people:[{who, card}]}.
 import { DurableObject } from 'cloudflare:workers';
-import { applyOp, opsError, isPlain, MAX_ROW_CHARS } from '../public/js/ops.js';
+import { applyOp, opsError, isPlain, MAX_ROW_CHARS, MAX_MESSAGE } from '../public/js/ops.js';
 import { tid } from '../public/js/lib.js';
 import { handleMcp } from './mcp.js';
 
-const MAX_MESSAGE = 1 << 20; // one WebSocket message
 const MAX_CREATE = 8 << 20; // a whole board, e.g. when migrating an old one
 const MAX_IMAGE = 1 << 20;
 const IMAGE_TYPES = /^image\/(jpeg|png|webp|gif|avif)$/; // no SVG: it can carry scripts
@@ -76,10 +77,36 @@ function readBackup(backup) {
 
 const json = (data, status = 200) => Response.json(data, { status });
 
+/**
+ * The request body, or null when it is longer than `max` bytes. Nothing past the limit is kept, so
+ * an oversized body (create and backup need no existing board) never fills the object's memory.
+ * It is still read to the end: answering before the body is consumed drops the connection.
+ */
+async function readBody(request, max) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size <= max) chunks.push(chunk);
+    else chunks.length = 0;
+  }
+  return size > max ? null : new Blob(chunks);
+}
+
 export default {
   async fetch(request, env) {
-    const match = new URL(request.url).pathname.match(/^\/api\/boards\/([A-Z0-9]{6})(?:\/|$)/);
+    const { pathname } = new URL(request.url);
+    const match = pathname.match(/^\/api\/boards\/([A-Z0-9]{6})(?:\/|$)/);
     if (!match) return json({ error: 'not found' }, 404);
+    // Codes are the password, and every board route tells whether a code exists: an address that
+    // tries too many is refused for the rest of the minute. Image reads are left out, as a board
+    // shows many and an unknown board answers them like an unknown image. Cloudflare always sends
+    // the visitor's address; 127.0.0.1 is a local run (npm run dev, the tests).
+    const ip = request.headers.get('CF-Connecting-IP');
+    const image = request.method === 'GET' && /^\/api\/boards\/\w+\/img\/[^/]+$/.test(pathname);
+    if (ip && ip !== '127.0.0.1' && !image && !(await env.LIMITER.limit({ key: ip })).success) {
+      return Response.json({ error: 'too many requests' }, { status: 429, headers: { 'Retry-After': '60' } });
+    }
     return env.BOARD.get(env.BOARD.idFromName(match[1])).fetch(request);
   },
 };
@@ -135,7 +162,7 @@ export class Board extends DurableObject {
     }
     if (!Object.keys(gone).length) return;
     const by = ops.find((op) => op.k.startsWith('act:') && op.v?.by)?.v.by ?? null; // who, from the batch's activity entry
-    this.sql.exec('CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, by TEXT, rows TEXT NOT NULL)');
+    this.createTables();
     this.sql.exec('DELETE FROM trash WHERE ts < ?', Date.now() - TRASH_MS);
     this.sql.exec('INSERT INTO trash VALUES (?, ?, ?, ?)', tid(), Date.now(), by, JSON.stringify(gone));
   }
@@ -153,11 +180,11 @@ export class Board extends DurableObject {
   listTrash() {
     let entries = [];
     try {
-      entries = this.sql.exec('SELECT id FROM trash WHERE ts >= ? ORDER BY ts DESC LIMIT 100', Date.now() - TRASH_MS).toArray();
-    } catch {}
+      entries = this.sql.exec('SELECT id, ts, by, rows FROM trash WHERE ts >= ? ORDER BY ts DESC LIMIT 100', Date.now() - TRASH_MS).toArray();
+    } catch {} // no trash table yet: nothing was ever deleted
     const out = [];
-    for (const { id } of entries) {
-      const e = this.trashEntry(id);
+    for (const { id, ...e } of entries) {
+      e.rows = JSON.parse(e.rows);
       const keys = Object.keys(e.rows).filter((k) => !this.rows.get(k));
       if (!keys.length) continue;
       const list = keys.find((k) => k.startsWith('list:'));
@@ -245,8 +272,10 @@ export class Board extends DurableObject {
       server.send(this.snapshot());
       return new Response(null, { status: 101, webSocket: client });
     } else if (sub === 'mcp') {
-      const member = this.member(request);
-      return handleMcp(this, request, member);
+      // An assistant's call is no bigger than a browser's batch.
+      const body = await readBody(request, MAX_MESSAGE);
+      if (!body) return json({ error: 'too large' }, 413);
+      return handleMcp(this, request, this.member(request), await body.text());
     } else if (sub === 'trash' && method === 'GET' && !arg) {
       return this.listTrash();
     } else if (sub === 'trash' && method === 'POST' && arg) {
@@ -270,11 +299,11 @@ export class Board extends DurableObject {
 
   async create(request) {
     if (this.exists()) return json({ error: 'exists' }, 409);
+    const body = await readBody(request, MAX_CREATE);
+    if (!body) return json({ error: 'too large' }, 413);
     let rows;
     try {
-      const text = await request.text();
-      if (text.length > MAX_CREATE) return json({ error: 'too large' }, 413);
-      rows = JSON.parse(text).rows;
+      rows = JSON.parse(await body.text()).rows;
     } catch {
       return json({ error: 'bad json' }, 400);
     }
@@ -294,11 +323,13 @@ export class Board extends DurableObject {
     return json({ ok: true }, 201);
   }
 
+  /** Idempotent. Boards from before the trash existed get its table on their next delete or upload. */
   createTables() {
     this.sql.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID');
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS img (id TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB NOT NULL, ts INTEGER NOT NULL)',
     );
+    this.sql.exec('CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, by TEXT, rows TEXT NOT NULL)');
   }
 
   /** The whole board except its chat, lossless: every row, every stored image (base64) and the trash. */
@@ -319,18 +350,17 @@ export class Board extends DurableObject {
    * which comes back under the same code. Connected browsers get the new snapshot at once.
    */
   async restoreBackup(request) {
+    const body = await readBody(request, MAX_BACKUP);
+    if (!body) return json({ error: 'too large' }, 413);
     let parts;
     try {
-      const text = await request.text();
-      if (text.length > MAX_BACKUP) return json({ error: 'too large' }, 413);
-      parts = readBackup(JSON.parse(text));
+      parts = readBackup(JSON.parse(await body.text()));
     } catch {
       return json({ error: 'bad json' }, 400);
     }
     if (parts.error) return json({ error: parts.error }, 400);
 
     this.createTables();
-    this.sql.exec('CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, by TEXT, rows TEXT NOT NULL)');
     this.snap = null;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM kv WHERE k < 'chat:' OR k >= 'chat;'");
@@ -413,17 +443,19 @@ export class Board extends DurableObject {
 
   async putImage(request) {
     const type = request.headers.get('Content-Type') || '';
-    const data = await request.arrayBuffer();
-    if (!IMAGE_TYPES.test(type) || !data.byteLength || data.byteLength > MAX_IMAGE) {
+    const data = await (await readBody(request, MAX_IMAGE))?.arrayBuffer();
+    if (!IMAGE_TYPES.test(type) || !data?.byteLength) {
       return json({ error: 'bad image' }, 400);
     }
-    // Forget images no card cover and no whiteboard image uses any more. Only ones older than an
-    // hour, so an upload whose row is still on its way is never collected. SQLite only looks
-    // through the rows when an old image exists.
+    // Forget images no card cover, no whiteboard image and no card in the trash uses any more.
+    // Only ones older than an hour, so an upload whose row is still on its way is never collected.
+    // SQLite only looks through the rows when an old image exists.
+    this.createTables();
     this.sql.exec(
       `DELETE FROM img WHERE ts < ? AND id NOT IN (
          SELECT json_extract(v, '$.cover.img') FROM kv WHERE k >= 'card:' AND k < 'card;' AND json_extract(v, '$.cover.img') IS NOT NULL
-         UNION SELECT json_extract(v, '$.img') FROM kv WHERE k >= 'shape:' AND k < 'shape;' AND json_extract(v, '$.img') IS NOT NULL)`,
+         UNION SELECT json_extract(v, '$.img') FROM kv WHERE k >= 'shape:' AND k < 'shape;' AND json_extract(v, '$.img') IS NOT NULL
+         UNION SELECT json_extract(e.value, '$.cover.img') FROM trash, json_each(trash.rows) AS e WHERE json_extract(e.value, '$.cover.img') IS NOT NULL)`,
       Date.now() - 3600e3,
     );
 

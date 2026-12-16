@@ -5,7 +5,7 @@ import * as act from './actions.js';
 import { planImport, describePlan, exportBoard, exportMarkdown, aiPrompt } from './import.js';
 import { Icon, Avatar, Editable, Dialog, DialogHead, Swatches, Toasts, download } from './ui.js';
 import { BilanDialog } from './bilan.js';
-import { cls, isHttpUrl, fmtDay, fmtDateTime, fileName, BOARD_CODE, WALLPAPERS } from './lib.js';
+import { cls, isHttpsUrl, fmtDay, fmtDateTime, fileName, BOARD_CODE } from './lib.js';
 
 const copy = async (text, done) => {
   try {
@@ -31,7 +31,7 @@ async function readBackupFile(file) {
 /** Replaces board `id` with a backup (the chat stays). Resolves to true when it worked. */
 async function putBackup(id, backup) {
   const res = await fetch(`/api/boards/${id}/backup`, { method: 'PUT', body: JSON.stringify(backup) }).catch(() => null);
-  if (!res?.ok) toast(res?.status === 413 ? 'Cette sauvegarde est trop lourde.' : 'La restauration a échoué.', { kind: 'error' });
+  if (!res?.ok) toast(res?.status === 413 ? 'Cette sauvegarde est trop lourde.' : res?.status === 429 ? act.TOO_FAST : 'La restauration a échoué.', { kind: 'error' });
   return Boolean(res?.ok);
 }
 
@@ -48,8 +48,8 @@ export function Landing() {
     setBusy(true);
     try {
       location.hash = await act.createBoard();
-    } catch {
-      toast('Impossible de créer le tableau. Vérifiez votre connexion.', { kind: 'error' });
+    } catch (error) {
+      toast(error.status === 429 ? act.TOO_FAST : 'Impossible de créer le tableau. Vérifiez votre connexion.', { kind: 'error' });
       setBusy(false);
     }
   };
@@ -62,9 +62,10 @@ export function Landing() {
     if (!backup) return;
     const id = String(backup.board || '');
     if (!BOARD_CODE.test(id)) return toast('Ce fichier n’est pas une sauvegarde Tralalero.', { kind: 'error' });
-    const exists = await fetch(`/api/boards/${id}`).then((res) => res.ok, () => null);
-    if (exists === null) return toast('Impossible de joindre le serveur.', { kind: 'error' });
-    if (exists) return set({ notice: `Le tableau ${id} existe toujours : ouvrez-le, puis Importer / Exporter pour le restaurer.` });
+    // Only a clear "not found" lets the backup in: any other answer could be hiding a live board.
+    const status = await fetch(`/api/boards/${id}`).then((res) => res.status, () => 0);
+    if (status === 200) return set({ notice: `Le tableau ${id} existe toujours : ouvrez-le, puis Importer / Exporter pour le restaurer.` });
+    if (status !== 404) return toast(status === 429 ? act.TOO_FAST : 'Impossible de joindre le serveur.', { kind: 'error' });
     if (await putBackup(id, backup)) location.hash = id;
   };
 
@@ -327,7 +328,7 @@ function SettingsDialog({ top, closing }) {
 
 // ─── Appearance ──────────────────────────────────────────────────────────────
 
-const PHOTOS = { cimes: 'Cimes', rivage: 'Rivage', ecume: 'Écume', brume: 'Brume', nuit: 'Nuit' };
+const PHOTOS = { prisme: 'Prisme', cimes: 'Cimes', rivage: 'Rivage', ecume: 'Écume', brume: 'Brume', nuit: 'Nuit' };
 const THEMES = [['auto', 'Automatique', 'monitor'], ['light', 'Clair', 'sun'], ['dark', 'Sombre', 'moon']];
 
 function AppearanceDialog({ top, closing }) {
@@ -345,7 +346,7 @@ function AppearanceDialog({ top, closing }) {
   const custom = (e) => {
     e.preventDefault();
     const url = e.target.elements.url.value.trim();
-    if (!isHttpUrl(url)) return toast('L’adresse doit commencer par https://', { kind: 'error' });
+    if (!isHttpsUrl(url)) return toast('L’adresse doit commencer par https://', { kind: 'error' });
     pick(url);
     e.target.reset();
   };
@@ -366,7 +367,6 @@ function AppearanceDialog({ top, closing }) {
       <section class="field">
         <h3>Fond <span class="hint">pour tout le tableau</span></h3>
         <div class="tiles">
-          ${tile(WALLPAPERS.prisme, 'Prisme', 'background-image:url(https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=240&q=60&auto=format&fit=crop)')}
           ${Object.entries(PHOTOS).map(([id, name]) => tile('p:' + id, name, `background-image:url(wallpapers/${id}-thumb.webp)`))}
         </div>
         <form class="row" onSubmit=${custom}>
@@ -527,13 +527,16 @@ function TrashDialog({ top, closing }) {
   const base = `/api/boards/${S.boardId}/trash`;
   const load = () =>
     fetch(base)
-      .then((res) => res.json())
-      .then(setItems, () => setItems([]));
+      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+      .then(setItems, (status) => {
+        setItems([]);
+        toast(status === 429 ? act.TOO_FAST : 'La corbeille n’a pas pu être chargée.', { kind: 'error' });
+      });
   useEffect(() => void load(), []);
   const restore = async (item) => {
     const res = await fetch(`${base}/${item.id}${S.me ? `?as=${S.me}` : ''}`, { method: 'POST' }).catch(() => null);
     if (res?.ok) toast(item.list ? `Liste « ${item.list} » restaurée` : item.cards.length > 1 ? `${item.cards.length} cartes restaurées` : 'Carte restaurée');
-    else toast('Impossible de restaurer.', { kind: 'error' });
+    else toast(res?.status === 429 ? act.TOO_FAST : 'Impossible de restaurer.', { kind: 'error' });
     load();
   };
 

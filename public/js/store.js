@@ -1,7 +1,8 @@
 // Application state and the live connection to the board.
 // Everything the UI shows comes from `S`; anything that changes it ends in notify().
 import { createReplica } from './replica.js';
-import { uid, byPos } from './lib.js';
+import { toBatches } from './ops.js';
+import { uid, byPos, wallpaperOf } from './lib.js';
 
 // ─── Per-device storage ──────────────────────────────────────────────────────
 
@@ -225,7 +226,7 @@ function derive() {
     const cut = key.indexOf(':');
     const type = cut < 0 ? key : key.slice(0, cut);
     const id = key.slice(cut + 1);
-    if (type === 'meta') (board.title = String(row.title || '')), (board.bg = row.bg || null);
+    if (type === 'meta') (board.title = String(row.title || '')), (board.bg = wallpaperOf(row.bg) || null);
     else if (type === 'list') lists.set(id, { id, ...row, cards: [] });
     else if (type === 'card') board.cards.set(id, item(id, row));
     else if (type === 'label') board.labels.push(item(id, row));
@@ -272,8 +273,8 @@ let lastSeen = 0;
 /** Applies a change locally right away and sends it; it is resent after a reconnection if needed. */
 export function commit(ops) {
   if (!S.board || !ops.length) return;
-  for (let i = 0; i < ops.length; i += 400) {
-    const batch = { t: 'ops', id: uid(), ops: ops.slice(i, i + 400) };
+  for (const part of toBatches(ops)) {
+    const batch = { t: 'ops', id: uid(), ops: part };
     replica.push(batch);
     if (synced && socket.readyState === 1) socket.send(JSON.stringify(batch));
   }
@@ -298,7 +299,8 @@ export function closeBoard() {
   clearTimeout(retryTimer);
   replica.clear();
   remembered = '';
-  set({ boardId: null, board: null, status: 'idle', pending: 0, ...boardUi() });
+  // An "Annuler" button would undo on whichever board is open by the time it is clicked.
+  set({ boardId: null, board: null, status: 'idle', pending: 0, toasts: S.toasts.filter((t) => !t.action), ...boardUi() });
 }
 
 /** Back to the landing page, e.g. when the board turns out not to exist. */

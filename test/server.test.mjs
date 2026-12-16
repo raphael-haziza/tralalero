@@ -524,3 +524,81 @@ test('backup: a deleted board comes back under the same code', async () => {
   assert.deepEqual(await snapshot('BACKU3'), backup.rows);
   assert.equal((await api(`BACKU3/img/${img}`)).status, 200);
 });
+
+test('images: unused ones are collected, but not the cover of a card in the trash', async () => {
+  const data = btoa(String.fromCharCode(...PNG));
+  const old = { type: 'image/png', data, ts: 1 }; // uploaded long ago
+  const backup = {
+    format: 'tralalero-backup',
+    version: 1,
+    rows: { meta: { title: 'Images' }, 'list:a': { title: 'A', pos: 1000 } },
+    img: [{ id: 'trashed', ...old }, { id: 'orphan', ...old }],
+    trash: [{ id: 't1', ts: Date.now(), by: null, rows: { 'card:c': { list: 'a', pos: 1000, title: 'Avec image', cover: { img: 'trashed' } } } }],
+  };
+  assert.equal((await api('IMAGE2/backup', { method: 'PUT', body: JSON.stringify(backup) })).status, 200);
+  assert.equal((await api('IMAGE2/img', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: PNG })).status, 201, 'an upload collects');
+  assert.equal((await api('IMAGE2/img/orphan')).status, 404, 'nothing uses it');
+  assert.equal((await api('IMAGE2/trash/t1', { method: 'POST' })).status, 200);
+  assert.equal((await api('IMAGE2/img/trashed')).status, 200, 'the restored card still has its cover');
+});
+
+test('MCP: loose arguments are understood or refused, never a server error', async () => {
+  await api('MCPLO1', { method: 'DELETE' }); // the local state outlives a run
+  await create('MCPLO1', { meta: { title: 'Loose' }, 'list:a': { title: 'À faire', pos: 1000 }, 'card:c': { list: 'a', pos: 1000, title: 'Carte', checks: { k: { text: 'Lire', done: false, pos: 1000 } } } });
+  let n = 0;
+  const rpc = async (params) => {
+    const res = await api('MCPLO1/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params }) });
+    assert.equal(res.status, 200);
+    return (await res.json()).result;
+  };
+  assert.ok((await rpc({ name: 'get_board', arguments: null })).content[0].text.includes('Carte'), 'null arguments are no arguments');
+  assert.ok((await rpc({ name: 'update_checklist', arguments: { card: 'c', complete: 7 } })).isError, 'a bad value is a tool error');
+
+  assert.ok(!(await rpc({ name: 'update_checklist', arguments: { card: 'c', add: 'Écrire', complete: 'Lire', rename: { item: 'Lire', text: 'Relire' } } })).isError);
+  const checks = Object.values((await snapshot('MCPLO1'))['card:c'].checks).map((x) => [x.text, x.done]).sort();
+  assert.deepEqual(checks, [['Relire', true], ['Écrire', false]], 'one item, not one per letter; ticked and renamed together');
+});
+
+test('oversized bodies are refused, streamed or not', async () => {
+  // Streamed, so no Content-Length announces the size: the Worker must count by itself.
+  const stream = (bytes) =>
+    new ReadableStream({
+      pull(c) {
+        const n = Math.min(bytes, 1 << 20);
+        if (!n) return c.close();
+        bytes -= n;
+        c.enqueue(new Uint8Array(n).fill(32));
+      },
+    });
+  const put = (path, bytes) => api(path, { method: 'PUT', body: stream(bytes), duplex: 'half' });
+  assert.equal((await put('HUGE01', 9 << 20)).status, 413, 'create: no board needed to send one');
+  assert.equal((await put('HUGE01/backup', 33 << 20)).status, 413);
+  assert.equal((await api('HUGE01')).status, 404, 'nothing was stored');
+
+  await api('HUGE02', { method: 'DELETE' });
+  await create('HUGE02');
+  const mcp = await api('HUGE02/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', pad: 'x'.repeat(1 << 20) }) });
+  assert.equal(mcp.status, 413);
+  const img = await api('HUGE02/img', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: new Uint8Array((1 << 20) + 1) });
+  assert.equal(img.status, 400);
+  assert.equal((await api('HUGE02/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) })).status, 200, 'a normal call still works');
+});
+
+test('rate limit: an address trying too many codes is refused for the minute', async () => {
+  await api('RLIMIT', { method: 'DELETE' });
+  await create('RLIMIT'); // from 127.0.0.1, a local run: never limited
+  // The local limiter counts per clock minute: keep the whole test inside one.
+  const seconds = new Date().getSeconds();
+  if (seconds > 50) await new Promise((r) => setTimeout(r, (61 - seconds) * 1000));
+  const from = (ip) => ({ headers: { 'CF-Connecting-IP': ip } });
+  const ip = `2001:db8::${Date.now().toString(16)}`; // a new address on every run
+  const codes = Array.from({ length: 120 }, (_, i) => `RL${String(i).padStart(4, '0')}`); // the limit in wrangler.jsonc
+  const answers = await Promise.all(codes.map((code) => api(code, from(ip)).then((res) => res.status)));
+  assert.ok(answers.every((status) => status === 404), 'up to the limit, every code is answered');
+
+  const refused = await api('RLIMIT', from(ip));
+  assert.equal(refused.status, 429, 'past it, even a board that exists is refused: the refusal tells nothing');
+  assert.equal(refused.headers.get('retry-after'), '60');
+  assert.equal((await api('RLIMIT/img/nope', from(ip))).status, 404, 'image reads are not counted');
+  assert.equal((await api('RLIMIT', from(`${ip}1`))).status, 200, 'other addresses are not affected');
+});

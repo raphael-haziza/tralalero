@@ -8,20 +8,29 @@ export const COLORS = {
 };
 export const COLOR_KEYS = Object.keys(COLORS);
 
-/** Hex colours offered for list accents and card covers. */
-export const ACCENTS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#3b82f6', '#8b5cf6', '#ec4899', '#64748b'];
-/** Board backgrounds by name: bundled photos are 'p:<file>', the default is an Unsplash image.
+/** Hex colours offered for list accents and card covers, by colour name (see COLORS). */
+const ACCENT_HEX = { red: '#ef4444', orange: '#f97316', yellow: '#eab308', green: '#22c55e', teal: '#14b8a6', blue: '#3b82f6', violet: '#8b5cf6', pink: '#ec4899', slate: '#64748b' };
+export const ACCENTS = Object.values(ACCENT_HEX);
+/** « Rouge » for '#ef4444': what a screen reader says for a swatch. */
+export const accentLabel = (hex) => COLORS[Object.keys(ACCENT_HEX).find((name) => ACCENT_HEX[name] === hex)] || hex;
+/** Board backgrounds by name: bundled photos are 'p:<file>' (public/wallpapers), the first is the default.
  * theme.js keeps its own copy of the default, as it runs before modules load. */
 export const WALLPAPERS = {
-  prisme: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=2400&q=75&auto=format&fit=crop',
+  prisme: 'p:prisme',
   cimes: 'p:cimes',
   rivage: 'p:rivage',
   ecume: 'p:ecume',
   brume: 'p:brume',
   nuit: 'p:nuit',
 };
+/** Prisme came from Unsplash before it was bundled: boards that picked it then still store this address. */
+const OLD_PRISME = 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=2400&q=75&auto=format&fit=crop';
+/** A board's background as stored, read as it is meant today. */
+export const wallpaperOf = (bg) => (bg === OLD_PRISME ? WALLPAPERS.prisme : bg);
 export const isHex = (value) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 export const isHttpUrl = (value) => typeof value === 'string' && /^https?:\/\/\S+$/i.test(value);
+/** For images: the Content-Security-Policy (public/_headers) only lets https ones load. */
+export const isHttpsUrl = (value) => isHttpUrl(value) && /^https:/i.test(value);
 
 const random = (alphabet, length) =>
   Array.from(crypto.getRandomValues(new Uint8Array(length)), (byte) => alphabet[byte % alphabet.length]).join('');

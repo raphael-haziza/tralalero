@@ -202,7 +202,8 @@ export function MenuLayer() {
 export const MenuItem = ({ icon, children, onClick, danger, checked, keepOpen }) => html`
   <button
     type="button"
-    role="menuitem"
+    role=${checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+    aria-checked=${checked === undefined ? undefined : Boolean(checked)}
     class=${cls('menu-item', danger && 'danger')}
     onClick=${() => {
       if (!keepOpen) closeMenu();

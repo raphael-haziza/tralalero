@@ -13,7 +13,7 @@
 //   listAccentColor|columnColor · checklists|checklist [{ text, done }] · comments [{ text, author, ts }]
 //   mergeRequest|merge_request (an http(s) address)
 import { isPlain } from './ops.js';
-import { uid, initials, isHex, isHttpUrl, toLocalInput, byPos, plural, authorName, mrNumber, COLOR_KEYS } from './lib.js';
+import { uid, initials, isHex, isHttpUrl, isHttpsUrl, toLocalInput, byPos, plural, authorName, mrNumber, COLOR_KEYS } from './lib.js';
 import { boardStats } from './stats.js';
 
 const NAMED_COLORS = {
@@ -146,7 +146,7 @@ export function planImport(data, board) {
 
       const image = text(raw.coverImage, raw.image, raw.thumbnail, raw.imageUrl);
       const color = toHex(raw.coverColor ?? raw.color ?? raw.cardColor);
-      if (isHttpUrl(image)) row.cover = { url: image };
+      if (isHttpsUrl(image)) row.cover = { url: image };
       else if (color) row.cover = { color };
 
       const mr = text(raw.mergeRequest, raw.merge_request);
