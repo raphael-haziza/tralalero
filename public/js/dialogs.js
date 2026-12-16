@@ -1,0 +1,496 @@
+// The landing page and the smaller dialogs: profile, share, labels & members, appearance, import/export, confirm.
+import { html, useState, useMemo, useEffect } from '../vendor/ui.js';
+import { S, set, openDialog, closeDialog, toast, setMe, setAppearance, recentBoards, forgetBoard } from './store.js';
+import * as act from './actions.js';
+import { planImport, describePlan, exportBoard, aiPrompt } from './import.js';
+import { Icon, Avatar, Editable, Dialog, DialogHead, Swatches, Toasts } from './ui.js';
+import { cls, isHttpUrl, fmtDay, fmtDateTime, BOARD_CODE, WALLPAPERS } from './lib.js';
+
+const copy = async (text, done) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(done);
+  } catch {
+    toast('La copie a été bloquée par le navigateur.', { kind: 'error' });
+  }
+};
+
+// ─── Landing ─────────────────────────────────────────────────────────────────
+
+export function Landing() {
+  const [busy, setBusy] = useState(false);
+  const [recent, setRecent] = useState(recentBoards);
+
+  // Accepts a bare code or a whole invitation link.
+  const join = (raw) => {
+    const code = (raw.match(/([A-Za-z0-9]{6})\s*$/)?.[1] || '').toUpperCase();
+    if (BOARD_CODE.test(code)) location.hash = code;
+  };
+  const create = async () => {
+    setBusy(true);
+    try {
+      location.hash = await act.createBoard();
+    } catch {
+      toast('Impossible de créer le tableau. Vérifiez votre connexion.', { kind: 'error' });
+      setBusy(false);
+    }
+  };
+
+  return html`<main class="landing">
+    <div class="landing-card">
+      <img class="landing-logo" src="logo.webp" alt="" width="104" height="104" />
+      <h1>Tralalero</h1>
+      <p class="tagline">Le kanban d’équipe, en direct.</p>
+
+      <form
+        onSubmit=${(e) => {
+          e.preventDefault();
+          join(e.target.elements.code.value);
+        }}
+      >
+        <label class="field-label" for="code">Rejoindre un tableau</label>
+        <input
+          id="code"
+          name="code"
+          class="code-input"
+          placeholder="Code du tableau"
+          maxlength="6"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck=${false}
+          aria-describedby="notice"
+          onPaste=${(e) => {
+            e.preventDefault();
+            const text = e.clipboardData.getData('text').trim();
+            e.target.value = (text.match(/([A-Za-z0-9]{6})\s*$/)?.[1] || '').toUpperCase();
+            join(text);
+          }}
+          onInput=${(e) => {
+            e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (S.notice) set({ notice: '' });
+            if (e.target.value.length === 6) join(e.target.value);
+          }}
+        />
+        <p id="notice" class="notice" role="alert">${S.notice}</p>
+      </form>
+
+      ${recent.length > 0 &&
+      html`<section class="recent">
+        <h2 class="field-label">Tableaux récents</h2>
+        <ul>
+          ${recent.map(
+            (board) => html`<li key=${board.id}>
+              <a href=${'#' + board.id}>
+                <span class="recent-title">${board.title || 'Sans titre'}</span>
+                <span class="recent-meta">${board.id} · ${fmtDay(board.at)}</span>
+              </a>
+              <button
+                type="button"
+                class="icon-btn subtle"
+                aria-label=${`Retirer ${board.title} de la liste`}
+                onClick=${() => {
+                  forgetBoard(board.id);
+                  setRecent(recentBoards());
+                }}
+              >
+                <${Icon} name="x" />
+              </button>
+            </li>`,
+          )}
+        </ul>
+      </section>`}
+
+      <div class="or"><span>ou</span></div>
+      <button type="button" class="btn primary big wide" disabled=${busy} onClick=${create}>
+        <${Icon} name="plus" />${busy ? 'Création…' : 'Créer un nouveau tableau'}
+      </button>
+    </div>
+  </main>`;
+}
+
+export const Loading = () => html`
+  <main class="loading" role="status">
+    <img src="logo.webp" alt="" width="88" height="88" />
+    <p>${S.status === 'retrying' ? 'Le serveur ne répond pas. Nouvelle tentative…' : 'Ouverture du tableau…'}</p>
+    ${S.status === 'retrying' && html`<a class="btn" href="#">Retour à l’accueil</a>`}
+  </main>
+  <${Toasts} />
+`;
+
+// ─── Profile ─────────────────────────────────────────────────────────────────
+
+function IdentityDialog({ top, closing }) {
+  const { members } = S.board;
+  const [color, setColor] = useState(null);
+  const choose = (id) => {
+    setMe(id);
+    closeDialog();
+  };
+  // Dismissing the first-visit question counts as "anonymous", so it is not asked again.
+  const dismiss = () => choose(S.me === undefined ? null : S.me);
+  const create = (e) => {
+    e.preventDefault();
+    const name = e.target.elements.name.value.trim();
+    if (name) choose(act.addMember(name, color));
+  };
+
+  return html`<${Dialog} class="narrow" label="Mon profil" top=${top} closing=${closing} onClose=${dismiss}>
+    <${DialogHead} title="Qui êtes-vous ?" icon="user-circle" onClose=${dismiss} />
+    <div class="dlg-body">
+      <p class="lead">Votre nom sur vos cartes, commentaires et messages.</p>
+      ${members.length > 0 &&
+      html`<div class="people grid">
+        ${members.map(
+          (member) => html`<button type="button" key=${member.id} class=${cls('person', S.me === member.id && 'on')} onClick=${() => choose(member.id)}>
+            <${Avatar} member=${member} /><span>${member.name}</span>${S.me === member.id && html`<${Icon} name="check" class="tick" />`}
+          </button>`,
+        )}
+      </div>`}
+      <form class="inset" onSubmit=${create}>
+        <label class="field-label" for="profile-name">Nouveau profil</label>
+        <div class="row">
+          <input id="profile-name" name="name" class="input" maxlength="40" placeholder="Votre prénom" autocomplete="given-name" />
+          <button type="submit" class="btn primary">Créer</button>
+        </div>
+        <${Swatches} value=${color} onPick=${setColor} />
+      </form>
+      <button type="button" class="link center" onClick=${() => choose(null)}>Continuer sans profil</button>
+    </div>
+  <//>`;
+}
+
+// ─── Share ───────────────────────────────────────────────────────────────────
+
+function ShareDialog({ top, closing }) {
+  const url = `${location.origin}${location.pathname}#${S.boardId}`;
+  const [open, setOpen] = useState('team'); // one section open at a time
+  const me = act.myId();
+  const mcp = `${location.origin}/api/boards/${S.boardId}/mcp${me ? `?as=${me}` : ''}`;
+  // Pasted to the assistant: enough for it to install the server, or to use it right away.
+  const forAI = `Ajoute ce serveur MCP (HTTP) à ta config sous le nom « tralalero » : ${mcp}
+Si tu ne peux pas, utilise-le directement en JSON-RPC (POST sur cette adresse). Commence par get_board.`;
+  const section = (id, icon, title, hint, body) => html`<section class=${'fold' + (open === id ? ' open' : '')}>
+    <button type="button" class="fold-head" aria-expanded=${open === id} onClick=${() => setOpen(open === id ? null : id)}>
+      <${Icon} name=${icon} /><span class="fold-title">${title}</span><span class="hint">${hint}</span><${Icon} name="caret-down" />
+    </button>
+    <div class="fold-body" inert=${open !== id}><div>${body}</div></div>
+  </section>`;
+  return html`<${Dialog} class="narrow" label="Partager le tableau" top=${top} closing=${closing}>
+    <${DialogHead} title="Partager le tableau" icon="share-network" />
+    <div class="dlg-body folds">
+      ${section('team', 'users', 'Inviter l’équipe', 'Lien ou code', html`
+        <p class="lead">Avec ce lien ou ce code, on peut voir et modifier le tableau.</p>
+        <div class="code" aria-label=${`Code du tableau : ${S.boardId}`}>${[...S.boardId].map((ch) => html`<span>${ch}</span>`)}</div>
+        <input class="input" readonly value=${url} aria-label="Lien d’invitation" onFocus=${(e) => e.target.select()} />
+        <div class="row end">
+          ${navigator.share &&
+          html`<button type="button" class="btn" onClick=${() => navigator.share({ title: S.board.title, url }).catch(() => {})}>
+            <${Icon} name="share-network" />Envoyer…
+          </button>`}
+          <button type="button" class="btn primary" onClick=${() => copy(url, 'Lien copié. Envoyez-le à votre équipe !')}><${Icon} name="copy" />Copier le lien</button>
+        </div>`)}
+      ${section('ai', 'sparkle', 'Connecter une IA', 'Claude, ChatGPT, Antigravity', html`
+        <p class="lead">${me ? 'Elle agit à votre nom' : 'Choisissez un profil pour qu’elle agisse à votre nom'} : cartes, listes, discussion, tableau blanc. Elle demande avant de supprimer.</p>
+        <input class="input mono" readonly value=${mcp} aria-label="Adresse MCP" onFocus=${(e) => e.target.select()} />
+        <div class="row end">
+          <button type="button" class="btn primary" onClick=${() => copy(forAI, 'Copié. Collez-le dans la conversation avec votre IA.')}><${Icon} name="copy" />Copier pour l’IA</button>
+        </div>`)}
+    </div>
+  <//>`;
+}
+
+// ─── Labels and members ──────────────────────────────────────────────────────
+
+function SettingsDialog({ top, closing }) {
+  const { labels, members, cards } = S.board;
+  const [open, setOpen] = useState(null); // id of the row whose colour panel is open
+  const uses = (field, id) => [...cards.values()].filter((card) => card[field]?.[id]).length;
+  const toggle = (id) => setOpen(open === id ? null : id);
+
+  const remove = (kind, entity, count) => {
+    if (!count) return act.deleteEntity(kind, entity);
+    const plural = count > 1 ? 's' : '';
+    openDialog('confirm', {
+      title: `Supprimer « ${entity.name} » ?`,
+      text: kind === 'label' ? `Cette étiquette sera retirée de ${count} carte${plural}.` : `Ce membre sera retiré de ${count} carte${plural}.`,
+      action: 'Supprimer',
+      run: () => act.deleteEntity(kind, entity),
+    });
+  };
+  const addForm = (placeholder, add) => html`<form
+    class="row"
+    onSubmit=${(e) => {
+      e.preventDefault();
+      const field = e.target.elements.name;
+      if (field.value.trim()) add(field.value.trim());
+      field.value = '';
+    }}
+  >
+    <input name="name" class="input" maxlength="40" placeholder=${placeholder} aria-label=${placeholder} />
+    <button type="submit" class="btn"><${Icon} name="plus" />Ajouter</button>
+  </form>`;
+  const tail = (kind, entity, count) => html`
+    <span class="count" title="Cartes concernées">${count}</span>
+    <button type="button" class="icon-btn subtle" aria-label=${`Supprimer ${entity.name}`} onClick=${() => remove(kind, entity, count)}><${Icon} name="trash" /></button>
+  `;
+
+  return html`<${Dialog} label="Étiquettes et membres" top=${top} closing=${closing}>
+    <${DialogHead} title="Étiquettes et membres" icon="tag" />
+    <div class="dlg-body">
+      <section class="field">
+        <h3>Étiquettes</h3>
+        <ul class="rows">
+          ${labels.map(
+            (label) => html`<li key=${label.id}>
+              <div class="row">
+                <button type="button" class=${'dot big c-' + label.color} aria-label="Changer la couleur" aria-expanded=${open === label.id} onClick=${() => toggle(label.id)} />
+                <${Editable} class="row-name" value=${label.name} label="Nom de l’étiquette" maxLength=${40} onSave=${(name) => act.patchEntity('label', label.id, { name })} />
+                ${tail('label', label, uses('labels', label.id))}
+              </div>
+              ${open === label.id && html`<${Swatches} value=${label.color} onPick=${(color) => (act.patchEntity('label', label.id, { color }), setOpen(null))} />`}
+            </li>`,
+          )}
+        </ul>
+        ${addForm('Nouvelle étiquette…', act.addLabel)}
+      </section>
+
+      <section class="field">
+        <h3>Membres</h3>
+        <ul class="rows">
+          ${members.map(
+            (member) => html`<li key=${member.id}>
+              <div class="row">
+                <button type="button" class="avatar-btn" aria-label="Changer la couleur et les initiales" aria-expanded=${open === member.id} onClick=${() => toggle(member.id)}>
+                  <${Avatar} member=${member} />
+                </button>
+                <${Editable} class="row-name" value=${member.name} label="Nom du membre" maxLength=${40} onSave=${(name) => act.renameMember(member, name)} />
+                ${S.me === member.id && html`<span class="you">vous</span>`}
+                ${tail('member', member, uses('members', member.id))}
+              </div>
+              ${open === member.id &&
+              html`<div class="row-panel">
+                <label>
+                  Initiales
+                  <input
+                    class="input"
+                    maxlength="2"
+                    value=${member.initials}
+                    onChange=${(e) => e.target.value.trim() && act.patchEntity('member', member.id, { initials: e.target.value.trim().toUpperCase() })}
+                  />
+                </label>
+                <${Swatches} value=${member.color} onPick=${(color) => act.patchEntity('member', member.id, { color })} />
+              </div>`}
+            </li>`,
+          )}
+        </ul>
+        ${addForm('Nouveau membre…', (name) => act.addMember(name))}
+      </section>
+    </div>
+  <//>`;
+}
+
+// ─── Appearance ──────────────────────────────────────────────────────────────
+
+const PHOTOS = { cimes: 'Cimes', rivage: 'Rivage', ecume: 'Écume', brume: 'Brume', nuit: 'Nuit' };
+const THEMES = [['auto', 'Automatique', 'monitor'], ['light', 'Clair', 'sun'], ['dark', 'Sombre', 'moon']];
+
+function AppearanceDialog({ top, closing }) {
+  const pick = (value) => value !== S.wallpaper && act.setBackground(value);
+  const tile = (value, name, style) => html`<button
+    type="button"
+    key=${value}
+    class=${cls('tile', S.wallpaper === value && 'on')}
+    style=${style}
+    aria-pressed=${S.wallpaper === value}
+    onClick=${() => pick(value)}
+  >
+    <span>${name}</span>
+  </button>`;
+  const custom = (e) => {
+    e.preventDefault();
+    const url = e.target.elements.url.value.trim();
+    if (!isHttpUrl(url)) return toast('L’adresse doit commencer par https://', { kind: 'error' });
+    pick(url);
+    e.target.reset();
+  };
+
+  return html`<${Dialog} label="Apparence" top=${top} closing=${closing}>
+    <${DialogHead} title="Apparence" icon="image" />
+    <div class="dlg-body">
+      <section class="field">
+        <h3>Thème <span class="hint">cet appareil</span></h3>
+        <div class="segmented" role="radiogroup" aria-label="Thème">
+          ${THEMES.map(
+            ([value, name, icon]) => html`<button type="button" key=${value} role="radio" aria-checked=${S.theme === value} onClick=${() => setAppearance('theme', value)}>
+              <${Icon} name=${icon} />${name}
+            </button>`,
+          )}
+        </div>
+      </section>
+      <section class="field">
+        <h3>Fond <span class="hint">pour tout le tableau</span></h3>
+        <div class="tiles">
+          ${tile(WALLPAPERS.prisme, 'Prisme', 'background-image:url(https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=240&q=60&auto=format&fit=crop)')}
+          ${Object.entries(PHOTOS).map(([id, name]) => tile('p:' + id, name, `background-image:url(wallpapers/${id}-thumb.webp)`))}
+        </div>
+        <form class="row" onSubmit=${custom}>
+          <input name="url" type="url" class="input" placeholder="Lien d’une image" aria-label="Lien d’une image de fond" />
+          <button type="submit" class="btn">Appliquer</button>
+        </form>
+      </section>
+    </div>
+  <//>`;
+}
+
+// ─── Import / export ─────────────────────────────────────────────────────────
+
+
+function ImportDialog({ top, closing }) {
+  const [text, setText] = useState('');
+  const { board } = S;
+
+  const plan = useMemo(() => {
+    // Assistants like to wrap their JSON in a code fence; accept it anyway.
+    const json = text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+    if (!json) return null;
+    try {
+      return planImport(JSON.parse(json), board);
+    } catch (error) {
+      return { error: error instanceof SyntaxError ? 'Ce JSON est invalide : vérifiez les virgules et les guillemets.' : 'Ce format n’est pas reconnu.' };
+    }
+  }, [text, board]);
+
+  const parts = plan?.summary && describePlan(plan.summary);
+  const ready = Boolean(parts?.length);
+  const message = !plan ? 'Collez du JSON pour voir ce qui sera importé.' : plan.error || (ready ? `Prêt à importer : ${parts.join(', ')}.` : 'Rien à importer dans ce JSON.');
+
+  const download = () => {
+    const data = exportBoard(board, `${location.origin}/api/boards/${S.boardId}/img/`);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    link.download = `${(board.title || 'tralalero').replace(/[\\/:*?"<>|]+/g, ' ')}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+
+  return html`<${Dialog} label="Importer et exporter" top=${top} closing=${closing}>
+    <${DialogHead} title="Importer / Exporter" icon="file-arrow-up" />
+    <div class="dlg-body">
+      <section class="callout">
+        <${Icon} name="sparkle" />
+        <div>
+          <b>Remplir le tableau avec une IA</b>
+          <p>Donnez ce prompt à une IA avec vos tâches, puis collez le JSON obtenu.</p>
+        </div>
+        <button type="button" class="btn" onClick=${() => copy(aiPrompt(board), 'Prompt copié. Collez-le dans votre assistant.')}><${Icon} name="copy" />Copier le prompt</button>
+      </section>
+
+      <section class="field">
+        <h3>
+          Importer
+          <label class="link">
+            Choisir un fichier…
+            <input
+              type="file"
+              accept=".json,application/json"
+              class="sr-only"
+              onChange=${async (e) => {
+                const file = e.target.files[0];
+                e.target.value = '';
+                if (file) setText(await file.text());
+              }}
+            />
+          </label>
+        </h3>
+        <textarea
+          class="input mono"
+          rows="7"
+          spellcheck=${false}
+          aria-label="JSON à importer"
+          placeholder='[{ "content": "Ma carte", "list": "À faire", "labels": ["Urgent"] }]'
+          value=${text}
+          onInput=${(e) => setText(e.target.value)}
+        />
+        <p class=${cls('preview', plan?.error && 'error', ready && 'ready')} role="status">${message}</p>
+        <div class="row end">
+          <button type="button" class="btn primary" disabled=${!ready} onClick=${() => act.applyImport(plan)}>Importer</button>
+        </div>
+      </section>
+
+      <section class="field">
+        <h3>Exporter</h3>
+        <p class="hint">Tout le tableau en JSON, réimportable ici ou ailleurs.</p>
+        <button type="button" class="btn" onClick=${download}><${Icon} name="download-simple" />Télécharger le tableau</button>
+      </section>
+    </div>
+  <//>`;
+}
+
+// ─── Confirm ─────────────────────────────────────────────────────────────────
+
+function ConfirmDialog({ title, text, action, run, top, closing }) {
+  return html`<${Dialog} class="narrow" label=${title} top=${top} closing=${closing}>
+    <div class="dlg-body confirm">
+      <span class="dlg-icon danger"><${Icon} name="warning" /></span>
+      <h2>${title}</h2>
+      <p>${text}</p>
+      <div class="row end">
+        <button type="button" class="btn" onClick=${() => closeDialog()}>Annuler</button>
+        <button type="button" class="btn danger solid" onClick=${() => (closeDialog(), run())}>${action}</button>
+      </div>
+    </div>
+  <//>`;
+}
+
+// ─── Trash ───────────────────────────────────────────────────────────────────
+
+const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
+
+function TrashDialog({ top, closing }) {
+  const [items, setItems] = useState(null);
+  const base = `/api/boards/${S.boardId}/trash`;
+  const load = () =>
+    fetch(base)
+      .then((res) => res.json())
+      .then(setItems, () => setItems([]));
+  useEffect(() => void load(), []);
+  const restore = async (item) => {
+    const res = await fetch(`${base}/${item.id}${S.me ? `?as=${S.me}` : ''}`, { method: 'POST' }).catch(() => null);
+    if (res?.ok) toast(item.list ? `Liste « ${item.list} » restaurée` : item.cards.length > 1 ? `${item.cards.length} cartes restaurées` : 'Carte restaurée');
+    else toast('Impossible de restaurer.', { kind: 'error' });
+    load();
+  };
+
+  return html`<${Dialog} label="Corbeille" top=${top} closing=${closing}>
+    <${DialogHead} title="Corbeille" icon="trash" />
+    <div class="dlg-body">
+      ${items === null
+        ? html`<p class="hint">Chargement…</p>`
+        : !items.length
+          ? html`<p class="hint">Rien de supprimé ces 7 derniers jours.</p>`
+          : html`<ul class="trash">
+              ${items.map(
+                (item) => html`<li key=${item.id}>
+                  <div class="grow">
+                    <b>${item.list ? `Liste « ${item.list} »` : item.cards[0]}</b>
+                    <span class="hint">
+                      ${item.list ? `${plural(item.cards.length, 'carte')} · ` : item.cards.length > 1 ? `+ ${plural(item.cards.length - 1, 'autre carte')} · ` : ''}${S.board.memberById.get(item.by)?.name || 'Quelqu’un'}, ${fmtDateTime(item.ts)}
+                    </span>
+                  </div>
+                  <button type="button" class="btn" onClick=${() => restore(item)}>Restaurer</button>
+                </li>`,
+              )}
+            </ul>`}
+    </div>
+  <//>`;
+}
+
+export const DIALOGS = {
+  trash: TrashDialog,
+  identity: IdentityDialog,
+  share: ShareDialog,
+  settings: SettingsDialog,
+  appearance: AppearanceDialog,
+  import: ImportDialog,
+  confirm: ConfirmDialog,
+};

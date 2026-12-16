@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tralalero",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-01",
+  // Files in public/ are served directly; anything else (i.e. /api/*) reaches the Worker.
+  "assets": { "directory": "./public" },
+  "durable_objects": {
+    "bindings": [{ "name": "BOARD", "class_name": "Board" }]
+  },
+  // SQLite-backed Durable Objects are the only kind available on the free plan.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board"] }]
+}

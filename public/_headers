@@ -1,0 +1,18 @@
+# Applied by Cloudflare to every static file.
+# Scripts may only come from this site, so text typed into a card can never run as code.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# Fonts and images are reused for a week without asking the server again. Code (HTML, CSS, JS)
+# keeps Cloudflare's default, checked on every load, so a deploy is picked up at once and old
+# and new modules never mix. A font or image replaced under the same name can show for a week.
+/fonts/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=604800
+/wallpapers/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=604800
+/logo.webp
+  Cache-Control: public, max-age=604800, stale-while-revalidate=604800
+/icon-*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=604800

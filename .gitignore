@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+.dev.vars
+# Old Supabase version (kept locally for the migration) and design-tool notes
+legacy/
+logo.png
+DESIGN.md
+PRODUCT.md
+.impeccable/
