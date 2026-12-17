@@ -23,7 +23,7 @@ import { applyOp, opsError, isPlain, MAX_ROW_CHARS, MAX_MESSAGE } from '../publi
 import { tid } from '../public/js/lib.js';
 import { handleMcp } from './mcp.js';
 
-const MAX_CREATE = 8 << 20; // a whole board, e.g. when migrating an old one
+const MAX_CREATE = 8 << 20; // a whole board created at once
 const MAX_IMAGE = 1 << 20;
 const IMAGE_TYPES = /^image\/(jpeg|png|webp|gif|avif)$/; // no SVG: it can carry scripts
 const KEEP = { 'act:': 300, 'chat:': 500 }; // newest entries kept in each capped stream

@@ -1,6 +1,5 @@
 node_modules/
 .wrangler/
 .dev.vars
-# Old Supabase version (kept locally for the migration) and the full-size logo
-legacy/
+# The full-size logo
 logo.png

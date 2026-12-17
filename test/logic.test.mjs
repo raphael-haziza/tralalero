@@ -1,4 +1,4 @@
-// Checks for the pure logic: op semantics, the optimistic replica, ordering, import/export, migration.
+// Checks for the pure logic: op semantics, the optimistic replica, ordering, import/export.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -7,7 +7,6 @@ import { applyOp, mergePatch, opsError, toBatches, MAX_MESSAGE } from '../public
 import { createReplica } from '../public/js/replica.js';
 import { between, byPos, initials, isDoneTitle, isHttpsUrl, toLocalInput, wallpaperOf, WALLPAPERS } from '../public/js/lib.js';
 import { planImport, exportBoard, describePlan } from '../public/js/import.js';
-import { convertBoard } from '../tools/migrate-supabase.mjs';
 
 // The slice of store.derive() that import/export read.
 function boardOf(rows) {
@@ -167,41 +166,6 @@ test('export then import reproduces the board', () => {
   assert.deepEqual({ ...copy, title: 'Projet' }, exported, 'a second export is identical');
   assert.equal(exported.columns[0].cards[1].coverImage, 'https://site/api/boards/ABC123/img/abc123');
   assert.equal(copy.members[0].initials, 'AL', 'custom initials survive');
-});
-
-test('migration: an old Supabase board converts to rows the server accepts', () => {
-  const boardData = [
-    { id: 'col-1', title: 'À faire !', accentColor: '#ef4444', cards: [
-      { id: 'card-1', content: 'Salut ! 👋', description: 'desc', labels: ['l1', 'gone'], members: ['m1'], dueDate: '2026-01-05T10:00',
-        coverColor: '#3b82f6', checklists: [{ id: 'chk-1', text: 'un', completed: true }], comments: [{ id: 'cmt-1', text: 'yo', authorId: 'anonymous', timestamp: '2026-01-01T10:00:00.000Z' }],
-        activity: [{ id: 'act-1', action: 'a créé la carte', authorId: 'm1', timestamp: '2026-01-01T09:00:00.000Z' }] },
-      { id: 'card-1', content: 'Doublon d\'id' },
-    ] },
-    { id: 'col-2', title: 'Fait !', cards: [] },
-  ];
-  const settings = {
-    boardTitle: 'Ancien', lastMutationId: 'X',
-    labels: [{ id: 'l1', colorName: 'red', name: 'Urgent' }, { id: 'l2', colorName: 'gray', name: 'Bizarre' }],
-    members: [{ id: 'm1', name: 'Par Défaut', initials: 'D', colorName: 'blue' }],
-    chat: [{ id: 'A1', text: 'coucou', authorId: 'm1', clientId: 'client-x', timestamp: '2026-01-02T10:00:00.000Z' }],
-    activityLog: [{ id: 'act-9', action: 'a ajouté la liste "Fait !"', authorId: 'anonymous', timestamp: '2026-01-03T10:00:00.000Z' }],
-  };
-  const rows = convertBoard(boardData, settings);
-  assert.equal(opsError(Object.entries(rows).map(([k, v]) => ({ k, v }))), null);
-  assert.deepEqual(rows.meta, { title: 'Ancien' });
-  assert.deepEqual(rows['list:col-1'], { title: 'À faire !', pos: 1000, accent: '#ef4444' });
-  assert.deepEqual(rows['card:card-1'], {
-    list: 'col-1', pos: 1000, title: 'Salut ! 👋', desc: 'desc', due: '2026-01-05T10:00', cover: { color: '#3b82f6' },
-    labels: { l1: true }, members: { m1: true },
-    checks: { k0: { text: 'un', done: true, pos: 1000 } },
-    comments: { c0: { text: 'yo', ts: Date.parse('2026-01-01T10:00:00.000Z') } },
-  });
-  assert.equal(rows['label:l2'].color, 'slate', 'unknown colours fall back');
-  const keys = Object.keys(rows);
-  assert.equal(keys.filter((k) => k.startsWith('card:')).length, 2, 'a duplicated id does not overwrite a card');
-  assert.equal(keys.filter((k) => k.startsWith('act:')).length, 2);
-  const chat = rows[keys.find((k) => k.startsWith('chat:'))];
-  assert.deepEqual(chat, { text: 'coucou', ts: Date.parse('2026-01-02T10:00:00.000Z'), client: 'client-x', by: 'm1' });
 });
 
 test('a big change is split into batches the server accepts', () => {
