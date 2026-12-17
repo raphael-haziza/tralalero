@@ -1,5 +1,5 @@
 // The card dialog. Every change is saved the moment it is made; there is no "save" step.
-import { html, useState, useEffect, useLayoutEffect, useMemo, useRef } from '../vendor/ui.js';
+import { html, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from '../vendor/ui.js';
 import { S, openDialog, closeDialog, openMenu, closeMenu, toast } from './store.js';
 import * as act from './actions.js';
 import { Icon, Avatar, Editable, Dialog, MenuItem, autosize } from './ui.js';
@@ -397,36 +397,44 @@ const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 /** When the content inside `ref` changes height, its dialog box glides to the new size (and,
  * being centred, to its new place) instead of jumping. */
-function useGlide(ref) {
-  useLayoutEffect(() => {
-    const el = ref.current;
+function useGlide() {
+  // A callback ref: it starts following the content the moment the element exists, and keeps one
+  // observer for the element's whole life (re-creating it would forget the last height).
+  const stop = useRef(null);
+  return useCallback((el) => {
+    stop.current?.();
+    stop.current = null;
     if (!el) return;
     const box = el.parentElement;
-    const extra = box.offsetHeight - el.offsetHeight; // borders
-    let last = el.offsetHeight;
+    // Heights are read when the content changes, never ahead of time: the dialog may not be shown yet,
+    // and a size measured then (0) would make the next change grow from nothing.
+    let lastBox = 0; // the box height at the previous change; 0 until the dialog has been seen
+    let extra = 0; // what the box adds around the content (borders, cover)
     let run = null;
     const observer = new ResizeObserver(() => {
+      const running = run?.playState === 'running';
       const now = el.offsetHeight;
-      if (now === last) return;
-      const from = run?.playState === 'running' ? parseFloat(getComputedStyle(box).height) : last + extra;
-      last = now;
+      if (!running) extra = box.offsetHeight - now;
+      const to = now + extra;
+      const from = running ? parseFloat(getComputedStyle(box).height) : lastBox;
+      lastBox = now ? to : 0;
+      if (!now || !from || from === to) return; // hidden, first sight, or no change
       run?.cancel();
       if (still.matches) return;
-      run = box.animate([{ height: `${from}px`, overflow: 'hidden' }, { height: `${now + extra}px`, overflow: 'hidden' }], {
+      run = box.animate([{ height: `${from}px`, overflow: 'hidden' }, { height: `${to}px`, overflow: 'hidden' }], {
         duration: 240,
         easing: 'cubic-bezier(0.2, 0, 0, 1)',
       });
     });
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [Boolean(ref.current)]);
+    stop.current = () => observer.disconnect();
+  }, []);
 }
 
 export function CardDialog({ id, dkey, top, closing }) {
   const { board } = S;
   const card = board.cards.get(id);
-  const inner = useRef(null);
-  useGlide(inner);
+  const glide = useGlide();
 
   // Someone else deleted the card while it was open here.
   useEffect(() => {
@@ -444,7 +452,7 @@ export function CardDialog({ id, dkey, top, closing }) {
   };
 
   return html`<${Dialog} class="card-dlg" label=${`Carte : ${card.title}`} top=${top} closing=${closing}>
-    <div ref=${inner}>
+    <div ref=${glide}>
     ${coverUrl(card.cover) && html`<${Cover} cover=${card.cover} />`}
     <header class="card-head">
       <${Editable} multiline class="card-name" value=${card.title} label="Titre de la carte" maxLength=${500} onSave=${(title) => act.patchCard(card, { title })} />
