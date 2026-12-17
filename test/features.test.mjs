@@ -1,8 +1,8 @@
-// Checks for the Bilan figures, the Markdown export and merge-request links in JSON import/export.
+// Checks for the Bilan figures, the Markdown export, merge-request links and « Bloqué » in JSON import/export, list limits, copy dates.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyOp, opsError } from '../public/js/ops.js';
-import { byPos } from '../public/js/lib.js';
+import { byPos, fmtCopy, listLimit, limitActivity, blockActivity } from '../public/js/lib.js';
 import { planImport, exportBoard, exportMarkdown } from '../public/js/import.js';
 import { listRoles, moves, boardStats, fmtDuration } from '../public/js/stats.js';
 
@@ -179,4 +179,62 @@ test('stats: moves kept on the card survive the activity cap, without double cou
   assert.equal(s.finishedAt.get('x'), at(5));
   assert.equal(s.cycle, 3 * H);
   assert.equal(moves(board.acts, board.lists, [...board.cards.values()]).filter((m) => m.card === 'y').length, 1);
+});
+
+/** A board with two blocked cards (one without a reason) and one that is not. */
+function blockedSample() {
+  return new Map([
+    ['meta', { title: 'Bloquées' }],
+    ['list:a', { title: 'En cours', pos: 1 }],
+    ['card:x', { list: 'a', pos: 1, title: 'API', at: at(0), blocked: { reason: 'attend le serveur', since: at(30) } }],
+    ['card:y', { list: 'a', pos: 2, title: 'Maquette', at: at(0), blocked: { reason: '', since: at(5) } }],
+    ['card:z', { list: 'a', pos: 3, title: 'Libre', at: at(0) }],
+  ]);
+}
+
+test('stats: blocked cards, longest blocked first', () => {
+  const s = boardStats(boardOf(blockedSample()), at(48));
+  assert.deepEqual(s.blocked.map(({ card, since, reason }) => [card.id, since, reason]), [['y', at(5), ''], ['x', at(30), 'attend le serveur']]);
+  assert.deepEqual(boardStats(boardOf(sample()), at(48)).blocked, [], 'none on a board that never used it');
+});
+
+test('blocked: in the Markdown export, and round-tripped by the JSON export', () => {
+  const rows = blockedSample();
+  const md = exportMarkdown(boardOf(rows), at(48));
+  assert.match(md, /### API\n\n- Bloquée depuis 15 déc\. 2026, 15 h 00 : attend le serveur\n/);
+  assert.match(md, /### Maquette\n\n- Bloquée depuis 14 déc\. 2026, 14 h 00\n/);
+  assert.doesNotMatch(md, /### Libre\n\n- Bloquée/);
+
+  const exported = exportBoard(boardOf(rows));
+  const [api, maquette, libre] = exported.columns[0].cards;
+  assert.deepEqual(api.blocked, { reason: 'attend le serveur', since: at(30) });
+  assert.ok(!('blocked' in libre), 'cards that are not blocked export no field');
+
+  const fresh = new Map([['meta', { title: 'Copie' }]]);
+  const plan = planImport([...exported.columns[0].cards.map((card) => ({ ...card, list: 'En cours' })), { content: 'Raison seule', blocked: 'pas de clé' }, { content: 'Non', blocked: false }], boardOf(fresh));
+  assert.equal(opsError(plan.ops), null);
+  plan.ops.forEach((op) => applyOp(fresh, op));
+  const cards = new Map([...boardOf(fresh).cards.values()].map((c) => [c.title, c]));
+  assert.deepEqual(cards.get('API').blocked, api.blocked);
+  assert.deepEqual(cards.get('Maquette').blocked, maquette.blocked);
+  assert.equal(cards.get('Raison seule').blocked.reason, 'pas de clé');
+  assert.equal(cards.get('Libre').blocked, undefined);
+  assert.equal(cards.get('Non').blocked, undefined);
+  assert.equal(blockActivity('API', true), 'a marqué « API » comme bloquée');
+  assert.equal(blockActivity('API', false), 'a débloqué « API »');
+});
+
+test('list limits: only positive whole numbers count', () => {
+  assert.equal(listLimit({ limit: 3 }), 3);
+  for (const limit of [undefined, null, 0, -2, 2.5, '3']) assert.equal(listLimit({ limit }), null, String(limit));
+  assert.equal(limitActivity('Revue', 1), 'a limité la liste « Revue » à 1 carte');
+  assert.equal(limitActivity('Revue', 3), 'a limité la liste « Revue » à 3 cartes');
+  assert.equal(limitActivity('Revue', null), 'a retiré la limite de la liste « Revue »');
+});
+
+test('automatic copies are named by when they were taken', () => {
+  const now = new Date(2027, 0, 6, 15, 20).getTime(); // a Wednesday afternoon, local time
+  assert.equal(fmtCopy(new Date(2027, 0, 6, 14).getTime(), now), 'aujourd’hui 14 h');
+  assert.equal(fmtCopy(new Date(2027, 0, 5, 18, 5).getTime(), now), 'hier 18 h 05');
+  assert.equal(fmtCopy(new Date(2027, 0, 4, 23).getTime(), now), 'lun. 4 janv.');
 });

@@ -2,14 +2,34 @@
 // shared live like the cards. Each shape is one `shape:` row (format in ops.js), so sync, the
 // AI tools and offline edits work the same way as everywhere else.
 import { html, useState, useRef, useEffect, useLayoutEffect } from '../vendor/ui.js';
-import { S, commit, toast } from './store.js';
+import { S, commit, toast, apiBase, openMenu } from './store.js';
 import * as act from './actions.js';
-import { Icon } from './ui.js';
+import { Icon, MenuItem } from './ui.js';
 import { uid, cls, ACCENTS } from './lib.js';
+import { MAX_HTML, WIRE_KINDS } from './ops.js';
 
 export const COLORS = ['ink', ...ACCENTS]; // 'ink' follows the theme: dark on light, light on dark
-const BOX = new Set(['rect', 'ellipse', 'note', 'text', 'image']);
+const BOX = new Set(['rect', 'ellipse', 'note', 'text', 'image', 'wire', 'html']);
 const WORDS = new Set(['rect', 'ellipse', 'note', 'text']);
+
+// The « Maquette » kit: wireframe pieces for quick screens, one `wire` shape each (its `kind`).
+// [label, default text]; pieces without text have none to edit. Sizes: WIRE_KINDS. Frames go under everything.
+const WIRES = {
+  button: ['Bouton', 'Valider'],
+  input: ['Champ de texte', 'Votre e-mail'],
+  navbar: ['Barre de navigation', 'Mon site'],
+  card: ['Carte', 'Titre\nUn court texte.'],
+  table: ['Tableau', 'Nom | Date | Statut\n— | — | —\n— | — | —'],
+  image: ['Image', null],
+  phone: ['Téléphone', null],
+  desktop: ['Écran d’ordinateur', null],
+};
+const FRAMES = new Set(['phone', 'desktop']);
+const SAMPLE_HTML = `<style>body{font:15px system-ui;margin:16px}button{font:inherit;padding:6px 14px}</style>
+<h3>Ma page</h3>
+<button onclick="this.textContent = 'Cliqué !'">Cliquez-moi</button>`;
+/** Whether a shape has text to show and edit. */
+const hasWords = (s) => WORDS.has(s?.type) || (s?.type === 'wire' && WIRES[s.kind]?.[1] != null);
 const SIZE = { rect: [160, 100], ellipse: [160, 100], note: [180, 140], text: [240, 36] };
 const TOOLS = [
   ['select', 'cursor', 'Sélection', 'V'],
@@ -105,9 +125,10 @@ function undo() {
 
 const topPos = () => (S.board.shapes.at(-1)?.pos || 0) + 1000;
 
-function add(shape) {
+/** Adds a shape on top, or with `under` beneath everything (a phone or desktop frame). */
+function add(shape, under = false) {
   const id = uid();
-  change([{ k: 'shape:' + id, v: { ...shape, pos: topPos() } }]);
+  change([{ k: 'shape:' + id, v: { ...shape, pos: under ? (S.board.shapes[0]?.pos || 0) - 1000 : topPos() } }]);
   return id;
 }
 
@@ -122,6 +143,7 @@ export function Canvas() {
   const [color, setColor] = useState('ink');
   const [selected, setSelected] = useState(() => new Set());
   const [editing, setEditing] = useState(null);
+  const [coding, setCoding] = useState(null); // the html shape whose code is being edited
   const [gesture, setGesture] = useState(null);
   const root = useRef(null);
   const g = useRef(null); // the live gesture, read by pointer handlers between renders
@@ -176,13 +198,15 @@ export function Canvas() {
 
   // ── Pointer ──
   const down = (e) => {
-    if (editing || e.button === 2) return;
+    if (editing && byId.get(editing)?.type === 'html') setEditing(null); // a click outside the page in use
+    else if (editing || e.button === 2) return;
     try {
       root.current.setPointerCapture(e.pointerId);
     } catch {} // e.g. a pointer that is already gone
     const p = toWorld(e);
     const hit = e.target.closest?.('[data-id]')?.dataset.id;
     const start = { sx: e.clientX, sy: e.clientY, p };
+    if (S.readOnly) return setGesture({ kind: 'pan', cam0: cam, ...start }); // the client view only looks around
     if (e.target.closest?.('[data-handle]')) {
       const s = byId.get([...selected][0]);
       return setGesture({ kind: 'resize', id: s.id, w: s.w, h: s.h, w0: s.w, h0: s.h, ratio: s.type === 'image' ? s.w / s.h : 0, ...start });
@@ -273,6 +297,8 @@ export function Canvas() {
   const remove = (ids) => change([...ids].filter((id) => S.board.shapeById.has(id)).map((id) => ({ k: 'shape:' + id, d: 1 })));
   useEffect(() => {
     const key = (e) => {
+      if (e.key === 'Escape' && editing && byId.get(editing)?.type === 'html') return setEditing(null);
+      if (S.readOnly) return;
       if (S.view !== 'canvas' || S.dialogs.length || S.menu || editing || e.target.matches?.('input, textarea, select, [contenteditable]')) return;
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === 'z') return e.preventDefault(), undo();
@@ -280,11 +306,12 @@ export function Canvas() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size) return e.preventDefault(), remove(selected), setSelected(new Set());
       if (e.key === 'Escape') return setSelected(new Set()), setTool('select');
-      if (e.key === 'Enter' && selected.size === 1 && WORDS.has(byId.get([...selected][0])?.type)) return e.preventDefault(), setEditing([...selected][0]);
+      if (e.key === 'Enter' && selected.size === 1 && byId.get([...selected][0])?.type === 'html') return e.preventDefault(), setCoding([...selected][0]);
+      if (e.key === 'Enter' && selected.size === 1 && hasWords(byId.get([...selected][0]))) return e.preventDefault(), setEditing([...selected][0]);
       if (KEYS[k]) setTool(KEYS[k]);
     };
     const paste = (e) => {
-      if (S.view !== 'canvas' || editing || e.target.matches?.('input, textarea')) return;
+      if (S.readOnly || S.view !== 'canvas' || editing || e.target.matches?.('input, textarea')) return;
       const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
       if (file) e.preventDefault(), placeImage(file);
     };
@@ -306,6 +333,21 @@ export function Canvas() {
     }
   };
 
+  /** A « Maquette » piece (or with kind 'html', a page) in the middle of the view, selected. */
+  const placeWire = (kind) => {
+    const r = root.current.getBoundingClientRect();
+    const [w, h] = kind === 'html' ? [360, 240] : WIRE_KINDS[kind];
+    const text = WIRES[kind]?.[1];
+    const x = round((r.width / 2 - cam.x) / cam.z - w / 2);
+    const y = round((r.height / 2 - cam.y) / cam.z - h / 2);
+    const id =
+      kind === 'html'
+        ? add({ type: 'html', x, y, w, h, color: 'ink', html: SAMPLE_HTML })
+        : add({ type: 'wire', kind, x, y, w, h, color: 'ink', ...(text != null && { text }) }, FRAMES.has(kind));
+    setSelected(new Set([id]));
+    setTool('select');
+  };
+
   const recolor = (c) => {
     setColor(c);
     if (selected.size) change([...selected].filter((id) => byId.has(id)).map((id) => ({ k: 'shape:' + id, p: { color: c } })));
@@ -321,8 +363,11 @@ export function Canvas() {
     onPointerUp=${up}
     onPointerCancel=${() => setGesture(null)}
     onDblClick=${(e) => {
-      const id = e.target.closest?.('[data-id]')?.dataset.id;
-      if (id && WORDS.has(byId.get(id)?.type)) setEditing(id);
+      // What is under the pointer: the event itself goes to the root, which captured the pointer on press.
+      const id = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-id]')?.dataset.id;
+      if (byId.get(id)?.type === 'html') setEditing(id); // use the page inside, until Escape or a click outside
+      else if (S.readOnly) return;
+      else if (id && hasWords(byId.get(id))) setEditing(id);
       else if (!id && tool === 'select') {
         const [x, y] = toWorld(e);
         const nid = add({ type: 'text', x: round(x), y: round(y - 18), w: 240, h: 36, color });
@@ -333,6 +378,7 @@ export function Canvas() {
     onDragOver=${(e) => e.preventDefault()}
     onDrop=${(e) => {
       e.preventDefault();
+      if (S.readOnly) return;
       const file = [...e.dataTransfer.files].find((f) => f.type.startsWith('image/'));
       if (file) placeImage(file, toWorld(e));
     }}
@@ -340,6 +386,7 @@ export function Canvas() {
     <svg class="canvas-svg">
       <g transform=${`translate(${cam.x} ${cam.y}) scale(${cam.z})`}>
         ${shapes.map((s) => html`<${Shape} key=${s.id} s=${s} byId=${byId} editing=${editing === s.id} onDone=${() => setEditing(null)} />`)}
+        ${coding && byId.has(coding) && html`<${CodeEditor} s=${byId.get(coding)} onDone=${() => setCoding(null)} />`}
         ${draft && html`<g class="draft"><${Shape} s=${draftShape(draft)} byId=${byId} /></g>`}
         ${[...selected].map((id) => byId.get(id)).filter(Boolean).map((s) => {
           const b = bounds(s, byId);
@@ -352,7 +399,8 @@ export function Canvas() {
     </svg>
     ${!shapes.length && !draft && html`<p class="canvas-empty">Tableau blanc vide</p>`}
 
-    <div class="canvas-tools" onPointerDown=${(e) => e.stopPropagation()} onDblClick=${(e) => e.stopPropagation()}>
+    ${!S.readOnly &&
+    html`<div class="canvas-tools" onPointerDown=${(e) => e.stopPropagation()} onDblClick=${(e) => e.stopPropagation()}>
       ${TOOLS.map(
         ([id, icon, name, key]) => html`<button type="button" key=${id} class=${cls('tool', tool === id && 'on')} title=${`${name} (${key})`} aria-label=${name} aria-pressed=${tool === id} onClick=${() => setTool(id)}>
           <${Icon} name=${icon} />
@@ -362,13 +410,18 @@ export function Canvas() {
         <${Icon} name="image" />
         <input type="file" accept="image/*" class="sr-only" onChange=${(e) => (e.target.files[0] && placeImage(e.target.files[0]), (e.target.value = ''))} />
       </label>
+      <button type="button" class="tool" title="Maquette" aria-label="Maquette" onClick=${(e) => openMenu(e.currentTarget, () => html`<${MockupMenu} onPick=${placeWire} />`)}>
+        <${Icon} name="layout" />
+      </button>
+      ${one?.type === 'html' &&
+      html`<button type="button" class=${cls('tool', coding && 'on')} title="Modifier le HTML (Entrée)" aria-label="Modifier le HTML" onClick=${() => setCoding(one.id)}><${Icon} name="code" /></button>`}
       <span class="tools-sep" />
       ${COLORS.map(
         (c) => html`<button type="button" key=${c} class=${cls('dot-pick', color === c && 'on')} style=${`--c:${stroke(c)}`} aria-label=${c === 'ink' ? 'Encre' : c} onClick=${() => recolor(c)} />`,
       )}
       <span class="tools-sep" />
       <button type="button" class="tool" title="Annuler (Ctrl+Z)" aria-label="Annuler" onClick=${undo}><${Icon} name="arrow-counter-clockwise" /></button>
-    </div>
+    </div>`}
 
     <div class="canvas-zoom" onPointerDown=${(e) => e.stopPropagation()}>
       <button type="button" class="tool" aria-label="Dézoomer" onClick=${() => zoomAt(root.current.clientWidth / 2, root.current.clientHeight / 2, cam.z / 1.25)}><${Icon} name="minus" /></button>
@@ -389,7 +442,7 @@ function draftShape(s) {
 
 function Shape({ s, byId, editing, onDone }) {
   const c = stroke(s.color);
-  const words = WORDS.has(s.type) && html`<${Words} s=${s} editing=${editing} onDone=${onDone} />`;
+  const words = hasWords(s) && html`<${Words} s=${s} editing=${editing} onDone=${onDone} />`;
   const fill = `fill:color-mix(in srgb, ${c} 12%, transparent);stroke:${c}`;
   switch (s.type) {
     case 'rect':
@@ -401,9 +454,17 @@ function Shape({ s, byId, editing, onDone }) {
     case 'text':
       return html`<g data-id=${s.id}><rect x=${s.x} y=${s.y} width=${s.w} height=${s.h} class="hit" />${words}</g>`;
     case 'image': {
-      const href = s.img ? `/api/boards/${S.boardId}/img/${s.img}` : s.url;
+      const href = s.img ? `${apiBase()}/img/${s.img}` : s.url;
       return html`<g data-id=${s.id}><image href=${href} x=${s.x} y=${s.y} width=${s.w} height=${s.h} preserveAspectRatio="xMidYMid slice" /></g>`;
     }
+    case 'wire':
+      return html`<g data-id=${s.id} class="wire"><${Wire} s=${s} />${words}</g>`;
+    case 'html':
+      // Double-click to use the page inside (`editing`); otherwise clicks select and move the shape.
+      return html`<g data-id=${s.id} class=${cls('html-shape', editing && 'live')}>
+        <rect x=${s.x} y=${s.y} width=${s.w} height=${s.h} rx="6" class="html-bg" />
+        <foreignObject x=${s.x} y=${s.y} width=${s.w} height=${s.h}><${HtmlFrame} key=${s.html} code=${s.html} live=${editing} /></foreignObject>
+      </g>`;
     case 'pen': {
       const d = penPath(s);
       return html`<g data-id=${s.id}><path d=${d} class="hit-line" /><path d=${d} class="ink" style=${`stroke:${c}`} /></g>`;
@@ -436,7 +497,11 @@ function Words({ s, editing, onDone }) {
     field.current.focus();
     field.current.select();
   }, [editing]);
-  const cls_ = `words w-${s.type}`;
+  const cls_ = `words w-${s.type}${s.type === 'wire' ? ' wk-' + s.kind : ''}`;
+  if (!editing && s.type === 'wire' && s.kind === 'table') {
+    const rows = (s.text || '').split('\n').filter((line) => line.trim()).map((line) => line.split('|').map((cell) => cell.trim()));
+    return html`<foreignObject x=${s.x} y=${s.y} width=${s.w} height=${s.h} style="pointer-events:none"><table class="wire-table">${rows.map((row, i) => html`<tr key=${i}>${row.map((cell, j) => (i ? html`<td key=${j}>${cell}</td>` : html`<th key=${j}>${cell}</th>`))}</tr>`)}</table></foreignObject>`;
+  }
   if (!editing) {
     return html`<foreignObject x=${s.x} y=${s.y} width=${s.w} height=${s.h} style="pointer-events:none"><div class=${cls_} style=${`--c:${stroke(s.color)}`}>${s.text || ''}</div></foreignObject>`;
   }
@@ -466,4 +531,91 @@ function Words({ s, editing, onDone }) {
       }}
     />
   </foreignObject>`;
+}
+
+/** Edits an html shape's code in place; Ctrl+Entrée or a click outside saves, Échap cancels. */
+function CodeEditor({ s, onDone }) {
+  const field = useRef(null);
+  const cancelled = useRef(false);
+  useLayoutEffect(() => field.current.focus(), []);
+  const save = () => {
+    onDone();
+    const code = field.current.value;
+    if (!cancelled.current && code !== (s.html || '')) change([{ k: 'shape:' + s.id, p: { html: code } }]);
+  };
+  return html`<foreignObject x=${s.x} y=${s.y} width=${Math.max(s.w, 320)} height=${Math.max(s.h, 200)}>
+    <textarea
+      ref=${field}
+      class="code-edit"
+      spellcheck="false"
+      aria-label="Code HTML"
+      maxlength=${MAX_HTML}
+      defaultValue=${s.html || ''}
+      onPointerDown=${(e) => e.stopPropagation()}
+      onBlur=${save}
+      onKeyDown=${(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') e.preventDefault(), (cancelled.current = true), e.target.blur();
+        else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.target.blur();
+      }}
+    />
+  </foreignObject>`;
+}
+
+/** A wireframe piece's drawing (its text, if any, is drawn by Words on top). Sober on purpose. */
+function Wire({ s }) {
+  const { x, y, w, h } = s;
+  switch (s.kind) {
+    case 'button':
+      return html`<rect x=${x} y=${y} width=${w} height=${h} rx="8" class="wire-solid" />`;
+    case 'navbar':
+      return html`<rect x=${x} y=${y} width=${w} height=${h} class="wire-solid" />
+        <circle cx=${x + 24} cy=${y + h / 2} r=${Math.min(10, h / 4)} class="wire-mute" />
+        ${w >= 480 // links on a wide bar, a menu button on a narrow (phone) one
+          ? [0, 1, 2].map((i) => html`<rect key=${i} x=${x + w - 64 - i * 64} y=${y + h / 2 - 4} width="44" height="8" rx="4" class="wire-mute" />`)
+          : [-6, 0, 6].map((d) => html`<rect key=${d} x=${x + w - 36} y=${y + h / 2 + d - 1.5} width="20" height="3" rx="1.5" class="wire-mute" />`)}`;
+    case 'image':
+      return html`<rect x=${x} y=${y} width=${w} height=${h} rx="4" class="wire-box" />
+        <path d=${`M${x} ${y}L${x + w} ${y + h}M${x + w} ${y}L${x} ${y + h}`} class="wire-x" />`;
+    case 'phone': {
+      const r = Math.min(40, w / 7);
+      return html`<rect x=${x} y=${y} width=${w} height=${h} rx=${r} class="wire-solid" />
+        <rect x=${x + 12} y=${y + 44} width=${Math.max(0, w - 24)} height=${Math.max(0, h - 80)} rx="6" class="wire-box" />
+        <rect x=${x + w / 2 - 30} y=${y + 18} width="60" height="10" rx="5" class="wire-mute" />
+        <rect x=${x + w / 2 - 40} y=${y + h - 22} width="80" height="6" rx="3" class="wire-mute" />`;
+    }
+    case 'desktop':
+      return html`<rect x=${x} y=${y} width=${w} height=${h} rx="10" class="wire-box" />
+        <path d=${`M${x} ${y + 36}H${x + w}`} class="wire-x" />
+        ${[0, 1, 2].map((i) => html`<circle key=${i} cx=${x + 18 + i * 16} cy=${y + 18} r="4.5" class="wire-mute" />`)}
+        <rect x=${x + 80} y=${y + 9} width=${Math.max(0, w - 100)} height="18" rx="9" class="wire-solid" />`;
+    default: // input, card, table
+      return html`<rect x=${x} y=${y} width=${w} height=${h} rx=${s.kind === 'card' ? 10 : 6} class="wire-box" />`;
+  }
+}
+
+/**
+ * An HTML shape's page, in a frame that cannot reach anything: sandboxed with scripts only (an
+ * opaque origin: no cookies, storage, or access to this page) and served by /api/frame with a
+ * CSP that blocks every request. The frame gets the HTML once by message; new HTML, new frame.
+ */
+function HtmlFrame({ code, live }) {
+  return html`<iframe
+    class=${cls('html-frame', live && 'live')}
+    src="/api/frame"
+    sandbox="allow-scripts"
+    referrerpolicy="no-referrer"
+    title="Page HTML"
+    tabindex=${live ? 0 : -1}
+    onLoad=${(e) => e.currentTarget.contentWindow?.postMessage(String(code || ''), '*')}
+  />`;
+}
+
+/** The « Maquette » picker: a wireframe piece in the middle of the view, selected. */
+function MockupMenu({ onPick }) {
+  return html`
+    <div class="menu-label">Maquette</div>
+    ${Object.entries(WIRES).map(([kind, [label]]) => html`<${MenuItem} key=${kind} onClick=${() => onPick(kind)}>${label}<//>`)}
+    <${MenuItem} onClick=${() => onPick('html')}>Page HTML (HTML, CSS, JS)<//>
+  `;
 }

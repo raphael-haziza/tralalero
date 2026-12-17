@@ -7,8 +7,8 @@
 // The URL is the credential, like the board link itself: anyone with the code can already edit
 // the board. `as` makes the assistant act under that member's name in the activity log.
 // Deleting the whole board is left to people: it cannot be undone and takes everyone's work.
-import { uid, tid, initials, isHttpUrl, isHttpsUrl, COLOR_KEYS, ACCENTS, WALLPAPERS, wallpaperOf } from '../public/js/lib.js';
-import { opsError, isPlain } from '../public/js/ops.js';
+import { uid, tid, initials, isHttpUrl, isHttpsUrl, COLOR_KEYS, ACCENTS, WALLPAPERS, wallpaperOf, listLimit, limitActivity, blockedOf, blockActivity } from '../public/js/lib.js';
+import { opsError, isPlain, MAX_HTML, WIRE_KINDS } from '../public/js/ops.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const LIMITS = { title: 200, desc: 20000, text: 5000, name: 60, url: 2000 };
@@ -19,7 +19,8 @@ const INSTRUCTIONS = `This is a Tralalero kanban board shared by a small team; i
 Call get_board first: it lists every list and card with their ids. Cards, lists, labels and members can be named by id or by their exact name.
 Keep the board tidy for the humans who read it: short card titles, details in the description, a comment when you finish or hand over work.
 Prefer moving a finished card to the done list over deleting it; delete only what the user asked you to delete.
-The board also has a shared whiteboard: read it with get_canvas, change it with draw (one call can add, connect, move and delete many shapes; leave x/y out and new shapes are laid out for you).`;
+A list can have a card limit (work in progress). When get_board says a list is over its limit, suggest finishing or reviewing its cards before starting new work. Raise blocked cards (get_board lists them) when the team plans or meets.
+The board also has a shared whiteboard: read it with get_canvas, change it with draw (one call can add, connect, move and delete many shapes, wireframe mockups and live HTML pages included; leave x/y out and new shapes are laid out for you).`;
 
 const str = (description) => ({ type: 'string', description });
 const strs = (description) => ({ type: 'array', items: { type: 'string' }, description });
@@ -30,9 +31,9 @@ const ACCENT = { type: 'string', enum: [...ACCENT_NAMES, ''], description: 'Colo
 const COLOR = { type: 'string', enum: COLOR_KEYS, description: 'Colour name.' };
 const BACKGROUNDS = Object.keys(WALLPAPERS);
 const write = { readOnlyHint: false, destructiveHint: false };
-const SHAPE_TYPES = ['rect', 'ellipse', 'note', 'text', 'arrow', 'line', 'pen', 'image'];
+const SHAPE_TYPES = ['rect', 'ellipse', 'note', 'text', 'arrow', 'line', 'pen', 'image', 'wire', 'html'];
 const SHAPE_COLORS = ['ink', ...ACCENT_NAMES];
-const SHAPE_SIZE = { rect: [160, 100], ellipse: [160, 100], note: [180, 140], text: [240, 36], image: [320, 200] };
+const SHAPE_SIZE = { rect: [160, 100], ellipse: [160, 100], note: [180, 140], text: [240, 36], image: [320, 200], html: [360, 240] };
 
 const TOOLS = [
   {
@@ -67,8 +68,8 @@ const TOOLS = [
   },
   {
     name: 'update_list',
-    description: 'Renames, recolours or moves a list. Only the fields given change.',
-    inputSchema: obj({ list: LIST, title: str('New title.'), color: ACCENT, after: str('Move it right after this list (id or title); "" for first.') }, ['list']),
+    description: 'Renames, recolours or moves a list, or sets its card limit. Only the fields given change.',
+    inputSchema: obj({ list: LIST, title: str('New title.'), color: ACCENT, after: str('Move it right after this list (id or title); "" for first.'), limit: { type: 'integer', minimum: 0, description: 'Work-in-progress limit: the most cards the list should hold (shown to the team, never enforced); 0 removes it.' } }, ['list']),
     annotations: write,
   },
   {
@@ -101,6 +102,7 @@ const TOOLS = [
         due: str('Due date (YYYY-MM-DD or YYYY-MM-DDTHH:MM), or "" to clear it.'),
         cover: str(`A colour (${ACCENT_NAMES.join(', ')}), an https:// image address, or "" to remove the cover.`),
         merge_request: str('Link to the merge request for this card (http or https), or "" to remove it.'),
+        blocked: str('Marks the card « Bloqué » with this reason ("" for none); false or null unblocks it.'),
         add_labels: strs('Label names or ids to add.'),
         remove_labels: strs('Label names or ids to remove.'),
         add_members: strs('Member names or ids to assign.'),
@@ -178,14 +180,16 @@ const TOOLS = [
   },
   {
     name: 'get_canvas',
-    description: 'The whiteboard as text: one line per shape with id, type, position, size, colour and text; arrows and lines show which shapes they connect.',
-    inputSchema: obj({}),
+    description: 'The whiteboard as text: one line per shape with id, type, position, size, colour and text; arrows and lines show which shapes they connect. html shapes show the start of their code: pass shape to read one in full.',
+    inputSchema: obj({ shape: str('An html shape id: returns its whole code.') }),
     annotations: { readOnlyHint: true },
   },
   {
     name: 'draw',
     description: `Changes the whiteboard in one call. Coordinates are pixels at 100% zoom, y grows downwards. Types: ${SHAPE_TYPES.join(', ')}. Colours: ${SHAPE_COLORS.join(', ')}.
-- add: new shapes. Give a "ref" to connect them with arrows in the same call (from/to take a ref or an existing shape id). Boxes without x/y are placed in a row under what is already there; sizes default sensibly. Lines/arrows: from/to shapes, or x,y to x2,y2. pen: points [[x,y], ...]. image: an https url.
+- add: new shapes, stacked in the order given (later ones on top). Give a "ref" to connect them with arrows in the same call (from/to take a ref or an existing shape id). Boxes without x/y are placed in a row under what is already there; sizes default sensibly. Lines/arrows: from/to shapes, or x,y to x2,y2. pen: points [[x,y], ...]. image: an https url.
+- wire: a wireframe piece for mockups, kind: ${Object.keys(WIRE_KINDS).join(', ')} (default sizes ${Object.entries(WIRE_KINDS).map(([k, [w, h]]) => `${k} ${w}×${h}`).join(', ')}). text is its label (button, input placeholder, navbar title, card: first line the title, table rows one per line with cells split by |); image, phone and desktop have none. To draw a screen in one call: a phone or desktop frame first, then the pieces inside it with x/y.
+- html: a live mini page (html: full HTML with inline <style> and <script>, at most ${MAX_HTML} characters). It runs isolated in the browser: no network, no external files (inline everything, images as data: URLs), no access to the board. People double-click it to use it.
 - update: { shape, ...fields to change }.
 - delete: shape ids.`,
     inputSchema: obj({
@@ -207,6 +211,8 @@ const TOOLS = [
             y2: { type: 'number' },
             points: { type: 'array', items: { type: 'array', items: { type: 'number' } }, description: 'pen: [[x,y], ...]' },
             url: str('image: https address.'),
+            kind: { type: 'string', enum: Object.keys(WIRE_KINDS), description: 'wire: which piece.' },
+            html: str('html: the page, inline CSS and JS.'),
           },
           ['type'],
         ),
@@ -214,7 +220,7 @@ const TOOLS = [
       update: {
         type: 'array',
         items: obj(
-          { shape: str('Shape id.'), text: str(''), x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' }, color: { type: 'string', enum: SHAPE_COLORS }, from: str('Ref or id, "" to detach.'), to: str('Ref or id, "" to detach.') },
+          { shape: str('Shape id.'), text: str(''), html: str('html shapes: the whole new page.'), x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' }, color: { type: 'string', enum: SHAPE_COLORS }, from: str('Ref or id, "" to detach.'), to: str('Ref or id, "" to detach.') },
           ['shape'],
         ),
       },
@@ -247,6 +253,15 @@ function text(value, field, max) {
   if (typeof value !== 'string' || !value.trim()) throw new ToolError(`${field} must be a non-empty string`);
   if (value.length > max) throw new ToolError(`${field} is longer than ${max} characters`);
   return value.trim();
+}
+
+/** The « Bloqué » patch: a reason (string, or true for none) blocks, false or null unblocks. A blocked card keeps its date. */
+function blocked(value, current) {
+  if (value === false || value === null || value === 'false') return null;
+  if (value !== true && typeof value !== 'string') throw new ToolError('blocked must be a reason string, or false to unblock');
+  const reason = value === true ? '' : value.trim();
+  if (reason.length > LIMITS.title) throw new ToolError(`blocked is longer than ${LIMITS.title} characters`);
+  return { reason, since: current?.since ?? Date.now() };
 }
 
 function dueDate(value) {
@@ -366,6 +381,7 @@ function cardLine(card, b) {
     checks.length && `checklist ${checks.filter((c) => c.done).length}/${checks.length}`,
     Object.keys(card.comments || {}).length && `${Object.keys(card.comments).length} comments`,
     card.mr && `merge request: ${card.mr}`,
+    blockedOf(card) && `BLOCKED since ${new Date(blockedOf(card).since).toISOString().slice(0, 10)}${blockedOf(card).reason ? `: ${blockedOf(card).reason}` : ''}`,
   ].filter(Boolean);
   return `- [${card.id}] ${card.title}${bits.length ? ' · ' + bits.join(' · ') : ''}`;
 }
@@ -404,8 +420,15 @@ function run(board, name, args, me, ai) {
       const lines = [`Board ${quote(b.meta.title || '')} · background: ${backgroundName(b.meta.bg)}. You act as ${ai} (${me ? me.name : 'anonymous'}).`, ''];
       for (const list of b.lists) {
         const cards = b.cards.filter((c) => c.list === list.id);
-        lines.push(`## ${list.title} [${list.id}] (${cards.length} cards${list.accent ? `, ${accentName(list.accent)}` : ''})`, ...cards.map((c) => cardLine(c, b)), '');
+        const limit = listLimit(list);
+        const over = limit !== null && cards.length > limit;
+        lines.push(`## ${list.title} [${list.id}] (${cards.length} cards${limit !== null ? `, limit ${limit}${over ? ', OVER LIMIT' : ''}` : ''}${list.accent ? `, ${accentName(list.accent)}` : ''})`, ...cards.map((c) => cardLine(c, b)), '');
       }
+      const overs = b.lists.filter((l) => listLimit(l) !== null && b.cards.filter((c) => c.list === l.id).length > listLimit(l));
+      if (overs.length) lines.push(`Over their card limit: ${overs.map((l) => `${quote(l.title)} (${b.cards.filter((c) => c.list === l.id).length}/${listLimit(l)})`).join(', ')}. Suggest reviewing or finishing these cards before starting new work.`);
+      const blocked = b.cards.filter((c) => blockedOf(c));
+      if (blocked.length) lines.push(`Blocked cards: ${blocked.map((c) => `${quote(c.title)} [${c.id}]${blockedOf(c).reason ? ` (${blockedOf(c).reason})` : ''}`).join(', ')}. Raise them with the team.`);
+      if (overs.length || blocked.length) lines.push('');
       lines.push(`Labels: ${b.labels.map((l) => `${l.name} [${l.id}] (${l.color})`).join(', ') || 'none'}`);
       lines.push(`Members: ${b.members.map((m) => `${m.name} [${m.id}]`).join(', ') || 'none'}`);
       lines.push(`Whiteboard: ${b.shapes.length} shapes (get_canvas to read, draw to change).`);
@@ -455,12 +478,17 @@ function run(board, name, args, me, ai) {
       const p = {};
       if (args.title !== undefined) p.title = text(args.title, 'title', LIMITS.title);
       if (args.color !== undefined) p.accent = accent(args.color);
+      if (args.limit !== undefined && args.limit !== null) {
+        const limit = Number(args.limit);
+        if (!Number.isInteger(limit) || limit < 0 || limit > 999) throw new ToolError('limit must be a whole number from 0 (no limit) to 999');
+        p.limit = limit || null;
+      }
       if (args.after !== undefined) {
         const others = b.lists.filter((l) => l !== list);
         p.pos = posAfter(others, args.after === '' ? null : find(others, args.after, 'list', listTitle));
       }
       if (!list) {
-        const v = { title: p.title, pos: p.pos ?? lastPos(b.lists), ...(p.accent && { accent: p.accent }) };
+        const v = { title: p.title, pos: p.pos ?? lastPos(b.lists), ...(p.accent && { accent: p.accent }), ...(p.limit && { limit: p.limit }) };
         if (!v.title) throw new ToolError('title must be a non-empty string');
         ops.push({ k: 'list:' + uid(), v });
         log(`a ajouté la liste ${quote(v.title)}`);
@@ -468,6 +496,7 @@ function run(board, name, args, me, ai) {
       }
       ops.push({ k: 'list:' + list.id, p: changes(p, 'list') });
       if (p.title) log(`a renommé la liste ${quote(list.title)} en ${quote(p.title)}`);
+      if ('limit' in p && p.limit !== listLimit(list)) log(limitActivity(p.title || list.title, p.limit));
       return done(`Updated list ${quote(p.title || list.title)}.`);
     }
     case 'create_card': {
@@ -501,6 +530,7 @@ function run(board, name, args, me, ai) {
       if (args.due !== undefined) p.due = dueDate(args.due);
       if (args.cover !== undefined) p.cover = cover(args.cover);
       if (args.merge_request !== undefined) p.mr = mergeRequest(args.merge_request);
+      if (args.blocked !== undefined) p.blocked = blocked(args.blocked, blockedOf(c));
       const toggles = (field, add, remove, items, kind) => {
         const patch = {};
         for (const x of findMany(items, add, kind)) patch[x.id] = true;
@@ -510,7 +540,9 @@ function run(board, name, args, me, ai) {
       toggles('labels', args.add_labels, args.remove_labels, b.labels, 'label');
       toggles('members', args.add_members, args.remove_members, b.members, 'member');
       ops.push({ k: 'card:' + c.id, p: changes(p, 'card') });
-      log(`a modifié la carte ${quote(c.title)}`, c.id);
+      const toggled = 'blocked' in p && !p.blocked !== !blockedOf(c);
+      if (!toggled || Object.keys(p).length > 1) log(`a modifié la carte ${quote(c.title)}`, c.id);
+      if (toggled) log(blockActivity(c.title, p.blocked), c.id);
       return done(`Updated ${quote(p.title || c.title)}.`);
     }
     case 'move_card': {
@@ -583,6 +615,11 @@ function run(board, name, args, me, ai) {
     }
     case 'get_canvas': {
       const shapes = b.shapes;
+      if (args.shape !== undefined) {
+        const s = shapes.find((x) => x.id === String(args.shape));
+        if (!s) throw new ToolError(`no shape "${args.shape}"`);
+        return s.type === 'html' ? s.html || '' : JSON.stringify(s);
+      }
       if (!shapes.length) return 'The whiteboard is empty. Coordinates are pixels at 100% zoom; y grows downwards.';
       const color = (c) => (c === 'ink' || !c ? 'ink' : accentName(c));
       const xs = shapes.flatMap((s) => [s.x, s.x + (s.w || 0)]);
@@ -597,6 +634,11 @@ function run(board, name, args, me, ai) {
           lines.push(`[${s.id}] ${s.type} ${end(s.from, s.x, s.y)} → ${end(s.to, s.x + s.w, s.y + s.h)} ${color(s.color)}`);
         } else if (s.type === 'pen') lines.push(`[${s.id}] drawing ${box} ${color(s.color)}`);
         else if (s.type === 'image') lines.push(`[${s.id}] image ${box}${s.url ? ' ' + s.url : ''}`);
+        else if (s.type === 'wire') lines.push(`[${s.id}] wire ${s.kind} ${box}${said}`);
+        else if (s.type === 'html') {
+          const code = s.html || '';
+          lines.push(`[${s.id}] html ${box} ${code.length} characters: ${JSON.stringify(code.length > 160 ? code.slice(0, 160) + '…' : code)}`);
+        }
         else lines.push(`[${s.id}] ${s.type} ${box} ${color(s.color)}${said}`);
       }
       return lines.join('\n');
@@ -615,6 +657,11 @@ function run(board, name, args, me, ai) {
         if (c === undefined) return fallback;
         if (c === 'ink') return 'ink';
         return accent(c) || 'ink';
+      };
+      const page = (code) => {
+        if (typeof code !== 'string' || !code.trim()) throw new ToolError('html needs its page in "html"');
+        if (code.length > MAX_HTML) throw new ToolError(`html is ${code.length} characters, at most ${MAX_HTML}: shorten it`);
+        return code;
       };
       const num = (v, field) => {
         if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > 1e6) throw new ToolError(`${field} must be a number`);
@@ -651,7 +698,12 @@ function run(board, name, args, me, ai) {
             if (!isHttpsUrl(a.url)) throw new ToolError('image needs an https url');
             v.url = a.url;
           }
-          const [dw, dh] = SHAPE_SIZE[a.type];
+          if (a.type === 'wire') {
+            if (!Object.hasOwn(WIRE_KINDS, a.kind)) throw new ToolError(`wire needs a kind: ${Object.keys(WIRE_KINDS).join(', ')}`);
+            v.kind = a.kind;
+          }
+          if (a.type === 'html') v.html = page(a.html);
+          const [dw, dh] = a.type === 'wire' ? WIRE_KINDS[a.kind] : SHAPE_SIZE[a.type];
           v.w = a.w === undefined ? dw : Math.max(10, num(a.w, 'w'));
           v.h = a.h === undefined ? dh : Math.max(10, num(a.h, 'h'));
           if (a.x === undefined || a.y === undefined) {
@@ -671,6 +723,10 @@ function run(board, name, args, me, ai) {
         const p = {};
         for (const f of ['x', 'y', 'w', 'h']) if (u[f] !== undefined) p[f] = num(u[f], f);
         if (u.text !== undefined) p.text = u.text === '' ? null : text(u.text, 'text', 2000);
+        if (u.html !== undefined) {
+          if (b.shapes.find((s) => s.id === id)?.type !== 'html') throw new ToolError(`[${id}] is not an html shape`);
+          p.html = page(u.html);
+        }
         if (u.color !== undefined) p.color = color(u.color);
         if (u.from !== undefined) p.from = u.from === '' ? null : shape(u.from);
         if (u.to !== undefined) p.to = u.to === '' ? null : shape(u.to);

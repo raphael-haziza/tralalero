@@ -100,3 +100,26 @@ export function fileName(prefix, title, ext, now = Date.now()) {
   const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(now);
   return `${prefix ? prefix + '-' : ''}${stem}-${date}.${ext}`;
 }
+
+const copyDay = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+const dayStart = (value) => new Date(value).setHours(0, 0, 0, 0);
+/** When an automatic copy was taken: « aujourd’hui 14 h », « hier 18 h 30 », then « lun. 4 janv. » (one a day). */
+export function fmtCopy(ts, now = Date.now()) {
+  const date = new Date(ts);
+  const time = `${date.getHours()} h${date.getMinutes() ? ' ' + String(date.getMinutes()).padStart(2, '0') : ''}`;
+  const daysAgo = Math.round((dayStart(now) - dayStart(ts)) / 864e5); // rounded: a DST day is 23 or 25 hours
+  return daysAgo === 0 ? `aujourd’hui ${time}` : daysAgo === 1 ? `hier ${time}` : copyDay.format(date);
+}
+
+/** A list's work-in-progress limit (the most cards it should hold), or null when it has none. */
+export const listLimit = (list) => (Number.isInteger(list?.limit) && list.limit > 0 ? list.limit : null);
+
+/** The activity entry for setting or removing a list's limit, the same from the app and from assistants. */
+export const limitActivity = (title, limit) =>
+  limit ? `a limité la liste « ${title} » à ${plural(limit, 'carte', 'cartes')}` : `a retiré la limite de la liste « ${title} »`;
+
+/** A card's « Bloqué » status ({ reason, since }), or null when it is not blocked. */
+export const blockedOf = (card) => (card?.blocked && typeof card.blocked === 'object' ? card.blocked : null);
+
+/** The activity entry for blocking or unblocking a card, the same from the app and from assistants. */
+export const blockActivity = (title, blocked) => (blocked ? `a marqué « ${title} » comme bloquée` : `a débloqué « ${title} »`);

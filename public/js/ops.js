@@ -3,22 +3,26 @@
 //
 // A board is a flat map of rows (key -> plain object):
 //   meta        { title, bg? }         bg: the board background, see WALLPAPERS in lib.js
-//   list:ID     { title, pos, accent? }
-//   card:ID     { list, pos, title, desc?, due?, cover?, labels?, members?, checks?, comments?, mr?, moves?, at }
+//   list:ID     { title, pos, accent?, limit? }   limit: the most cards it should hold (a positive integer), shown, never enforced
+//   card:ID     { list, pos, title, desc?, due?, cover?, labels?, members?, checks?, comments?, mr?, moves?, blocked?, at }
 //                 moves:    { [id]: { to, ts } }   every list change, kept on the card (the Bilan reads it)
 //                 labels/members: { [id]: true }
 //                 checks:   { [id]: { text, done, pos } }
 //                 comments: { [id]: { text, by, ai?, ts } }   ai: the assistant that wrote it (« Claude »)
 //                 cover:    { color } | { img } | { url }
 //                 mr:       the http(s) address of its merge request
+//                 blocked:  { reason, since }   « Bloqué »: why (may be "") and since when (ms); absent = not blocked
 //   label:ID    { name, color, pos }
 //   member:ID   { name, initials, color, pos }
 //   chat:ID     { text, by, ai?, client, ts }  ID sorts by creation time
 //   act:ID      { text, by, ai?, ts, card?, to?, cards? }  ID sorts by creation time
 //                 moves: to = the target list id; cards = the ids when several cards moved at once.
 //                 Older moves have neither (see stats.js)
-//   shape:ID    { type, x, y, w, h, color, pos, text?, from?, to?, pts?, img?, url? }   the whiteboard
-//                 type: rect · ellipse · note · text · line · arrow · pen · image
+//   shape:ID    { type, x, y, w, h, color, pos, text?, from?, to?, pts?, img?, url?, kind?, html? }   the whiteboard
+//                 type: rect · ellipse · note · text · line · arrow · pen · image · wire · html
+//                 wire: a « Maquette » wireframe piece, kind = button · input · navbar · card · table · image · phone · desktop
+//                       (table text: one row per line, cells split by |)
+//                 html: a small page (html, at most MAX_HTML characters) run in an isolated frame, see canvas.js
 //                 line/arrow: from (x, y) to (x + w, y + h), or between shapes `from` and `to`
 //                 pen: pts = [x0, y0, x1, y1, …] relative to (x, y)
 //
@@ -31,6 +35,9 @@
 
 export const KEY_RE = /^(meta|(list|card|label|member|chat|act|shape):[\w-]{1,40})$/;
 export const MAX_ROW_CHARS = 64 * 1024;
+export const MAX_HTML = 40000; // characters of an html shape's page, well inside a row once JSON-escaped
+/** The « Maquette » wireframe kinds and their default size [w, h]. */
+export const WIRE_KINDS = { button: [140, 44], input: [260, 44], navbar: [640, 56], card: [240, 160], table: [380, 150], image: [240, 160], phone: [300, 600], desktop: [960, 600] };
 export const MAX_OPS = 1000;
 export const MAX_MESSAGE = 1 << 20; // characters in one WebSocket message
 

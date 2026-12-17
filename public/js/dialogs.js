@@ -5,7 +5,7 @@ import * as act from './actions.js';
 import { planImport, describePlan, exportBoard, exportMarkdown, aiPrompt } from './import.js';
 import { Icon, Avatar, Editable, Dialog, DialogHead, Swatches, Toasts, download } from './ui.js';
 import { BilanDialog } from './bilan.js';
-import { cls, isHttpsUrl, fmtDay, fmtDateTime, fileName, BOARD_CODE } from './lib.js';
+import { cls, isHttpsUrl, fmtDay, fmtDateTime, fmtCopy, fileName, BOARD_CODE } from './lib.js';
 
 const copy = async (text, done) => {
   try {
@@ -35,9 +35,79 @@ async function putBackup(id, backup) {
   return Boolean(res?.ok);
 }
 
+/** Replaces board `id` with its automatic copy taken at `ts` (the chat stays). Resolves to true when it worked. */
+async function putCopy(id, ts) {
+  const res = await fetch(`/api/boards/${id}/copies/${ts}`, { method: 'POST' }).catch(() => null);
+  if (!res?.ok) toast(res?.status === 429 ? act.TOO_FAST : 'La restauration a échoué.', { kind: 'error' });
+  return Boolean(res?.ok);
+}
+
+/** A board's automatic hourly copies, newest first, each with its « Restaurer » button. */
+function Copies({ code, onPick }) {
+  const [copies, setCopies] = useState(null);
+  useEffect(() => {
+    setCopies(null);
+    fetch(`/api/boards/${code}/copies`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+      .then(
+        (data) => setCopies(data.copies),
+        (status) => {
+          setCopies([]);
+          toast(status === 429 ? act.TOO_FAST : 'Les copies automatiques n’ont pas pu être chargées.', { kind: 'error' });
+        },
+      );
+  }, [code]);
+  if (copies === null) return html`<p class="hint">Chargement…</p>`;
+  if (!copies.length) return html`<p class="hint">Aucune copie automatique pour l’instant.</p>`;
+  return html`<ul class="trash copies">
+    ${copies.map(
+      (ts) => html`<li key=${ts}>
+        <span class="grow">${fmtCopy(ts)}</span>
+        <button type="button" class="btn" onClick=${() => onPick(ts)}>Restaurer</button>
+      </li>`,
+    )}
+  </ul>`;
+}
+
+/** The landing page's « Restaurer un tableau supprimé… »: its code, then one of its copies, or a backup file. */
+function LostBoard({ onFile }) {
+  const [code, setCode] = useState('');
+  const [status, setStatus] = useState(0); // of GET /api/boards/:code; -1 while asking
+  useEffect(() => {
+    if (!BOARD_CODE.test(code)) return setStatus(0);
+    setStatus(-1);
+    fetch(`/api/boards/${code}`).then((res) => res.status, () => 503).then(setStatus);
+  }, [code]);
+  const pick = async (ts) => {
+    if (await putCopy(code, ts)) location.hash = code;
+  };
+  return html`<section class="lost">
+    <label class="field-label" for="lost-code">Code du tableau supprimé</label>
+    <input
+      id="lost-code"
+      class="code-input"
+      placeholder="Code du tableau"
+      maxlength="6"
+      autocomplete="off"
+      autocapitalize="characters"
+      spellcheck=${false}
+      onInput=${(e) => setCode((e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')))}
+    />
+    ${status === 404 && html`<${Copies} code=${code} onPick=${pick} />`}
+    ${status === 200 && html`<p class="hint">Ce tableau existe toujours : ouvrez-le, puis Importer / Exporter.</p>`}
+    ${status === 429 && html`<p class="hint">${act.TOO_FAST}</p>`}
+    ${status > 0 && ![200, 404, 429].includes(status) && html`<p class="hint">Impossible de joindre le serveur.</p>`}
+    <label class="link center">
+      Depuis un fichier de sauvegarde…
+      <input type="file" accept=".json,application/json" class="sr-only" onChange=${onFile} />
+    </label>
+  </section>`;
+}
+
 export function Landing() {
   const [busy, setBusy] = useState(false);
   const [recent, setRecent] = useState(recentBoards);
+  const [lost, setLost] = useState(false);
 
   // Accepts a bare code or a whole invitation link.
   const join = (raw) => {
@@ -137,10 +207,9 @@ export function Landing() {
       <button type="button" class="btn primary big wide" disabled=${busy} onClick=${create}>
         <${Icon} name="plus" />${busy ? 'Création…' : 'Créer un nouveau tableau'}
       </button>
-      <label class="link center">
-        Restaurer un tableau supprimé…
-        <input type="file" accept=".json,application/json" class="sr-only" onChange=${restore} />
-      </label>
+      ${lost
+        ? html`<${LostBoard} onFile=${restore} />`
+        : html`<button type="button" class="link center" onClick=${() => setLost(true)}>Restaurer un tableau supprimé…</button>`}
     </div>
   </main>`;
 }
@@ -198,6 +267,33 @@ function IdentityDialog({ top, closing }) {
 
 // ─── Share ───────────────────────────────────────────────────────────────────
 
+/**
+ * The « Vue client » link: read-only, made of its own random token (never the code). Turning it
+ * off, or making a new one, cuts everyone watching through the old one.
+ */
+function ClientView() {
+  const [token, setToken] = useState(undefined); // undefined while loading, null when off
+  const call = (method) =>
+    fetch(`/api/boards/${S.boardId}/view`, { method })
+      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+      .then((data) => (setToken(data.token), data.token))
+      .catch((status) => toast(status === 429 ? act.TOO_FAST : 'Le lien de vue client n’a pas pu être changé.', { kind: 'error' }));
+  useEffect(() => void call('GET'), []);
+  const url = token && `${location.origin}${location.pathname}#v/${token}`;
+  if (token === undefined) return html`<p class="lead">Chargement…</p>`;
+  if (!token) {
+    return html`<p class="lead">Un lien pour montrer le tableau à un client ou à un enseignant : il voit les cartes, le Bilan et le dessin en direct, sans pouvoir rien modifier. Ni le code, ni la discussion.</p>
+      <div class="row end"><button type="button" class="btn primary" onClick=${() => call('POST')}><${Icon} name="eye" />Activer le lien</button></div>`;
+  }
+  return html`<p class="lead">Lecture seule, en direct, sans la discussion ni le code. Le désactiver coupe l’accès à tous ceux qui l’ont.</p>
+    <input class="input" readonly value=${url} aria-label="Lien de vue client" onFocus=${(e) => e.target.select()} />
+    <div class="row end">
+      <button type="button" class="btn" onClick=${() => call('DELETE').then((t) => t === null && toast('Lien désactivé.'))}>Désactiver</button>
+      <button type="button" class="btn" title="L’ancien lien cesse de marcher" onClick=${() => call('POST').then((t) => t && toast('Nouveau lien créé. L’ancien ne marche plus.'))}>Nouveau lien</button>
+      <button type="button" class="btn primary" onClick=${() => copy(url, 'Lien de vue client copié.')}><${Icon} name="copy" />Copier le lien</button>
+    </div>`;
+}
+
 function ShareDialog({ top, closing }) {
   const url = `${location.origin}${location.pathname}#${S.boardId}`;
   const [open, setOpen] = useState('team'); // one section open at a time
@@ -226,6 +322,7 @@ Si tu ne peux pas, utilise-le directement en JSON-RPC (POST sur cette adresse). 
           </button>`}
           <button type="button" class="btn primary" onClick=${() => copy(url, 'Lien copié. Envoyez-le à votre équipe !')}><${Icon} name="copy" />Copier le lien</button>
         </div>`)}
+      ${section('view', 'eye', 'Vue client', 'Lecture seule', html`<${ClientView} />`)}
       ${section('ai', 'sparkle', 'Connecter une IA', 'Claude, ChatGPT, Antigravity', html`
         <p class="lead">${me ? 'Elle agit à votre nom' : 'Choisissez un profil pour qu’elle agisse à votre nom'} : cartes, listes, discussion, tableau blanc. Elle demande avant de supprimer.</p>
         <input class="input mono" readonly value=${mcp} aria-label="Adresse MCP" onFocus=${(e) => e.target.select()} />
@@ -417,6 +514,17 @@ function ImportDialog({ top, closing }) {
     }
     setSaving(false);
   };
+  const restoreCopy = (ts) =>
+    openDialog('confirm', {
+      title: 'Restaurer cette copie ?',
+      text: `Tout le tableau sera remplacé, pour tout le monde, par la copie automatique « ${fmtCopy(ts)} ». La discussion ne change pas.`,
+      action: 'Restaurer',
+      run: async () => {
+        if (!(await putCopy(S.boardId, ts))) return;
+        closeDialog();
+        toast('Copie restaurée.');
+      },
+    });
   const restore = async (e) => {
     const file = e.target.files[0];
     e.target.value = '';
@@ -497,6 +605,8 @@ function ImportDialog({ top, closing }) {
             <input type="file" accept=".json,application/json" class="sr-only" onChange=${restore} />
           </label>
         </div>
+        <h4 class="field-label sub">Copies automatiques</h4>
+        <${Copies} code=${S.boardId} onPick=${restoreCopy} />
       </section>
     </div>
   <//>`;

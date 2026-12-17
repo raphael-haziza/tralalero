@@ -6,6 +6,8 @@
 // against the current list titles. Cards also keep their own moves (`card.moves`), so the server's
 // cap on the activity log (newest 300) loses nothing for cards moved since then.
 
+import { blockedOf } from './lib.js';
+
 const HOUR = 36e5;
 const DAY = 24 * HOUR;
 
@@ -70,6 +72,7 @@ const average = (values) => (values.length ? values.reduce((a, b) => a + b, 0) /
  *   days: [{ day, done, total, finished }]   cumulative done and total at the end of each day, and cards finished that day
  *   byMember: [{ member, done }]             finished cards per member, most first (a shared card counts for each)
  *   stuck: [{ card, since }]                 cards in « Revue » for more than 24 hours, longest first
+ *   blocked: [{ card, since, reason }]       cards marked « Bloqué », longest first
  *   finishedAt: Map(card id → time)           when each finished card arrived in its done list, when recorded
  */
 export function boardStats(board, now = Date.now()) {
@@ -136,6 +139,10 @@ export function boardStats(board, now = Date.now()) {
     days,
     byMember,
     stuck: stuck.sort((a, b) => a.since - b.since),
+    blocked: cards
+      .filter(blockedOf)
+      .map((card) => ({ card, since: blockedOf(card).since ?? now, reason: blockedOf(card).reason || '' }))
+      .sort((a, b) => a.since - b.since),
     finishedAt,
   };
 }

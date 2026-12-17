@@ -45,7 +45,8 @@ const boardUi = () => ({
 });
 
 export const S = {
-  boardId: null,
+  boardId: null, // the board's code, or in the client view its view token
+  readOnly: false, // the client view (« Vue client »): a read-only link, see apiBase()
   status: 'idle', // idle · loading · retrying · online · offline
   board: null, // derived view of the rows, see derive()
   pending: 0, // batches not yet acknowledged by the server
@@ -163,6 +164,7 @@ export const forgetBoard = (id) => local.set('recent', recentBoards().filter((r)
 
 let remembered = '';
 function rememberBoard() {
+  if (S.readOnly) return; // the client view is no board of the viewer's
   const signature = `${S.boardId} ${S.board.title}`;
   if (signature === remembered) return;
   remembered = signature;
@@ -270,9 +272,12 @@ let retries = 0;
 let retryTimer = 0;
 let lastSeen = 0;
 
+/** Where this board's routes are: its code's, or in the client view its token's (which only reads). */
+export const apiBase = () => (S.readOnly ? `/api/views/${S.boardId}` : `/api/boards/${S.boardId}`);
+
 /** Applies a change locally right away and sends it; it is resent after a reconnection if needed. */
 export function commit(ops) {
-  if (!S.board || !ops.length) return;
+  if (!S.board || !ops.length || S.readOnly) return;
   for (const part of toBatches(ops)) {
     const batch = { t: 'ops', id: uid(), ops: part };
     replica.push(batch);
@@ -281,10 +286,12 @@ export function commit(ops) {
   derive();
 }
 
-export function openBoard(id) {
+/** Opens board `id` (a code), or with `readOnly` the client view of view token `id`. */
+export function openBoard(id, readOnly = false) {
   closeBoard();
   set({
     boardId: id,
+    readOnly,
     status: 'loading',
     notice: '',
     me: local.get('me:' + id),
@@ -300,7 +307,7 @@ export function closeBoard() {
   replica.clear();
   remembered = '';
   // An "Annuler" button would undo on whichever board is open by the time it is clicked.
-  set({ boardId: null, board: null, status: 'idle', pending: 0, toasts: S.toasts.filter((t) => !t.action), ...boardUi() });
+  set({ boardId: null, readOnly: false, board: null, status: 'idle', pending: 0, toasts: S.toasts.filter((t) => !t.action), ...boardUi() });
 }
 
 /** Back to the landing page, e.g. when the board turns out not to exist. */
@@ -332,7 +339,7 @@ function connect() {
   const id = S.boardId;
   if (!id || socket) return;
   // Straight to the socket: for a board that does not exist the server answers 'missing'.
-  const ws = (socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/api/boards/${id}/ws`));
+  const ws = (socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}${apiBase()}/ws`));
   lastSeen = Date.now();
   ws.onmessage = (event) => {
     lastSeen = Date.now();
@@ -349,7 +356,7 @@ function connect() {
 /** Tells the server who this browser is and which card it has open, whenever that changes. */
 let sentHere = '';
 function announce() {
-  if (!socket || !synced) return;
+  if (!socket || !synced || S.readOnly) return;
   const card = S.dialogs.findLast((d) => d.name === 'card' && !d.closing)?.id ?? null;
   const here = JSON.stringify({ t: 'here', who: S.me ?? null, card });
   if (here === sentHere) return;
@@ -364,13 +371,15 @@ function receive(msg) {
     synced = true;
     retries = 0;
     S.status = 'online';
-    if (S.me === undefined && !S.dialogs.length) openDialog('identity'); // first visit to this board
+    if (S.me === undefined && !S.dialogs.length && !S.readOnly) openDialog('identity'); // first visit to this board
     sentHere = '';
     notify(); // announces this browser
   } else if (msg.t === 'ops' || msg.t === 'err') {
     const mine = replica.receive(msg);
     if (msg.t === 'err' && mine) toast("Une modification n'a pas pu être enregistrée.", { kind: 'error' });
     if (msg.t === 'ops' && !mine) markLive(msg.ops);
+  } else if (msg.t === 'missing' && S.readOnly) {
+    return leaveBoard('Ce lien de vue client n’est plus actif.');
   } else if (msg.t === 'missing') {
     forgetBoard(S.boardId);
     return leaveBoard("Ce tableau n'existe pas ou a été supprimé.");

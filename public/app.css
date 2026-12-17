@@ -479,6 +479,8 @@ input.board-title { width: min(320px, 40vw); }
 [data-bg='photo'] .list.drop-target { background: color-mix(in srgb, var(--col) 12%, var(--glass)); box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 0 0 1.5px color-mix(in srgb, var(--col) 70%, transparent), 0 24px 50px -24px rgb(0 0 0 / 0.65); }
 [data-bg='photo'] .list-title::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 8px; vertical-align: 1px; border-radius: 50%; background: var(--col); box-shadow: 0 0 0 3px color-mix(in srgb, var(--col) 28%, transparent); }
 [data-bg='photo'] .count { background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink-2); }
+/* A list over its card limit: amber, readable on glass in both themes. */
+.count.over, [data-bg='photo'] .count.over { background: color-mix(in srgb, var(--soon) 20%, transparent); color: var(--soon); }
 [data-bg='photo'] .card { border-color: transparent; box-shadow: 0 1px 2px rgb(0 0 0 / 0.16), 0 0 0 1px var(--glass-line); }
 [data-theme='dark'][data-bg='photo'] .card { background: #1e1f25; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.3), 0 0 0 1px var(--glass-line); }
 [data-bg='photo'] .add-list { border-radius: 14px; }
@@ -515,6 +517,8 @@ input.board-title { width: min(320px, 40vw); }
 .badge.late { color: var(--danger); font-weight: 600; }
 .badge.soon { color: var(--soon); font-weight: 600; }
 .badge.ok { color: var(--ok); }
+/* Solid, so it reads on glass and photos alike; --paper is the text colour for filled controls in both themes. */
+.badge.blocked { padding: 1px 6px; border-radius: 5px; background: var(--danger); color: var(--paper); font-size: 11px; font-weight: 650; letter-spacing: 0.01em; }
 .avatars { display: flex; margin-left: auto; }
 .avatars .avatar { width: 22px; height: 22px; font-size: 9px; box-shadow: 0 0 0 2px var(--surface); }
 .avatars .avatar + .avatar { margin-left: -4px; }
@@ -1023,6 +1027,32 @@ textarea.words.w-rect, textarea.words.w-ellipse { text-align: center; padding-to
 .words.editing { background: color-mix(in srgb, var(--surface) 70%, transparent); border-radius: 6px; box-shadow: 0 0 0 2px var(--accent); user-select: text; }
 .w-note.editing { background: none; }
 
+/* « Maquette »: sober wireframe pieces, in the theme's greys */
+.canvas .wire-box { fill: var(--surface); stroke: var(--ink-3); stroke-width: 1.5; }
+.canvas .wire-solid { fill: var(--raised); stroke: var(--ink-3); stroke-width: 1.5; }
+.canvas .wire-mute { fill: var(--rule-strong); stroke: none; }
+.canvas .wire-x { fill: none; stroke: var(--rule-strong); stroke-width: 1.5; }
+.words.w-wire { color: var(--ink-2); font-size: 14px; font-weight: 500; }
+div.words.wk-button { display: flex; align-items: center; justify-content: center; text-align: center; color: var(--ink); font-weight: 600; }
+div.words.wk-input { display: flex; align-items: center; padding-left: 14px; color: var(--ink-3); }
+div.words.wk-navbar { display: flex; align-items: center; padding-left: 44px; color: var(--ink); font-weight: 600; }
+.words.wk-card::first-line { color: var(--ink); font-weight: 600; font-size: 15px; }
+.wire-table { width: 100%; border-collapse: collapse; font-size: 13px; color: var(--ink-2); table-layout: fixed; }
+.wire-table th, .wire-table td { padding: 6px 10px; border-bottom: 1px solid var(--rule); text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.wire-table th { color: var(--ink); font-weight: 600; border-bottom-color: var(--rule-strong); }
+
+/* HTML shapes: the page shows, clicks select it; a double-click hands the mouse to the page */
+.canvas .html-bg { fill: #fff; stroke: var(--rule-strong); stroke-width: 1.5; }
+.html-frame { display: block; width: 100%; height: 100%; border: 0; border-radius: 6px; background: #fff; pointer-events: none; }
+.html-frame.live { pointer-events: auto; }
+.canvas .html-shape.live .html-bg { stroke: var(--accent); stroke-width: 3; }
+.code-edit { box-sizing: border-box; width: 100%; height: 100%; margin: 0; padding: 10px 12px; border: 0; border-radius: 6px; outline: 0; box-shadow: 0 0 0 2px var(--accent); background: var(--surface); color: var(--ink); font: 13px/1.45 var(--mono); white-space: pre; resize: none; tab-size: 2; }
+
+/* The client view's header mark */
+.view-mark { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 4px 10px; border-radius: 999px; background: var(--signal-wash); color: var(--accent); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.view-mark .i { width: 16px; height: 16px; }
+.editable.static { cursor: default; }
+
 .canvas-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--ink-3); font-size: 13px; pointer-events: none; }
 
 .canvas-tools, .canvas-zoom {
@@ -1113,5 +1143,12 @@ a.prop { text-decoration: none; }
 .stuck li:last-child { border-bottom: 0; }
 .stuck-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
 .stuck-title:hover { color: var(--link); }
-.stuck .hint { flex: none; color: var(--soon); font-weight: 600; }
+.stuck .hint { flex: none; max-width: 55%; color: var(--soon); font-weight: 600; text-align: right; }
 .all-clear { display: flex; align-items: center; gap: 6px; color: var(--ok); font-size: 13px; }
+
+/* Automatic copies: the backup section of Importer / Exporter, and the landing's deleted-board panel. */
+.field-label.sub { margin: 16px 0 4px; }
+.copies { max-height: 216px; margin-top: 4px; overflow-y: auto; }
+.copies li { padding: 4px 4px 4px 10px; }
+.lost { margin-top: 18px; animation: rise 0.3s var(--ease) backwards; }
+.lost .hint, .lost .copies { margin-top: 8px; }

@@ -8,6 +8,8 @@ Live boards are in daily use: every change must keep existing boards working.
 
 - `npm run dev`: local server on http://localhost:8787 (create a board from the landing page; local boards persist in `.wrangler/`).
 - `npm test`: all checks (`node --test`, includes an end-to-end run of the Worker). Run before saying you are done.
+- Hourly copies (the Cron Trigger) never run locally on their own: `GET /cdn-cgi/local/scheduled?time=<ms>` on the dev
+  server runs one as of that time.
 - `npm run vendor`: regenerates `public/vendor/*.js` and `public/js/icons.js`. Needed after adding a Phosphor icon to
   the list in `tools/vendor.mjs`; never edit `icons.js` by hand.
 - `npm run deploy`: publishes to the live site for every user. Only when the owner asks.
@@ -20,11 +22,13 @@ Live boards are in daily use: every change must keep existing boards working.
 | Something a person can do (creates ops) | `public/js/actions.js` |
 | The same thing for AI assistants (MCP tools) | `src/mcp.js` |
 | HTTP routes, storage, sync, trash, images, backup | `src/worker.js` |
+| Automatic hourly copies (the `Vault` object, Cron Trigger, retention) | `src/worker.js` (end), `wrangler.jsonc` |
 | State, live connection, `derive()` (board view model) | `public/js/store.js`, `public/js/replica.js` |
 | Board screen, cards on it, drag and drop, header menu | `public/js/board.js` |
 | Card dialog | `public/js/card.js` |
 | Landing page and small dialogs (share, appearance, import/export…) | `public/js/dialogs.js` |
-| Whiteboard | `public/js/canvas.js` |
+| Whiteboard, « Maquette » wireframe kit, HTML shapes | `public/js/canvas.js` (the HTML frame page and its CSP: `FRAME` in `src/worker.js`) |
+| « Vue client » read-only link | `watch()` and `Board.sockets()` in `src/worker.js`, `views` table in the Vault; `S.readOnly` in the browser |
 | Bilan dialog / its figures | `public/js/bilan.js` / `public/js/stats.js` |
 | JSON import/export, Markdown export | `public/js/import.js` |
 | Shared UI pieces / small helpers | `public/js/ui.js` / `public/js/lib.js` |
@@ -42,6 +46,14 @@ Live boards are in daily use: every change must keep existing boards working.
 - **The MCP can do what a person can.** A new user action gets its MCP tool or field in `src/mcp.js`, with the same
   activity entry (`act:` row, French text) as the browser.
 - **The chat is confidential:** never include `chat:` rows in backups, exports or anything meant to be committed elsewhere.
+- **Copies outlive boards.** The Vault keeps every board's automatic copies apart from the board; deleting a board never
+  deletes them, and restoring one goes through the board's own `PUT /backup`, so it obeys the same checks.
+- **The client view only reads.** Its link is a random token, never the code, and reaches two things: a socket tagged
+  `view` (whatever it sends is ignored; it never gets chat rows or presence) and the board's images. Anything new sent to
+  browsers goes through `Board.send()` with a chat-free version for viewers; anything editable checks `S.readOnly`.
+- **HTML shapes stay in their box.** They run in `<iframe sandbox="allow-scripts">` (no same-origin) loading `/api/frame`,
+  whose own CSP blocks all network; never add `allow-same-origin`, never use `srcdoc` (it would inherit the app CSP),
+  and never loosen `public/_headers` for them.
 - **No new dependency or build step** unless the owner asks. Vendored libraries are committed in `public/vendor/`.
 - Match the existing look (`public/app.css` tokens, glass over wallpaper, both themes) and keep UI text short French.
 - Add or update a test for any logic change; keep existing tests passing unchanged.

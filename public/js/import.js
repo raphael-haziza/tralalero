@@ -11,9 +11,9 @@
 //   content|title|text · list|column|status · description|desc · dueDate|date|deadline
 //   labels|tags · members|users · coverColor|color|cardColor · coverImage|image|thumbnail|imageUrl
 //   listAccentColor|columnColor · checklists|checklist [{ text, done }] · comments [{ text, author, ts }]
-//   mergeRequest|merge_request (an http(s) address)
+//   mergeRequest|merge_request (an http(s) address) · blocked ({ reason, since }, or just the reason)
 import { isPlain } from './ops.js';
-import { uid, initials, isHex, isHttpUrl, isHttpsUrl, toLocalInput, byPos, plural, authorName, mrNumber, COLOR_KEYS } from './lib.js';
+import { uid, initials, isHex, isHttpUrl, isHttpsUrl, toLocalInput, byPos, plural, authorName, mrNumber, blockedOf, COLOR_KEYS } from './lib.js';
 import { boardStats } from './stats.js';
 
 const NAMED_COLORS = {
@@ -152,6 +152,11 @@ export function planImport(data, board) {
       const mr = text(raw.mergeRequest, raw.merge_request);
       if (isHttpUrl(mr)) row.mr = mr;
 
+      if (raw.blocked != null && raw.blocked !== false) {
+        const reason = isPlain(raw.blocked) ? raw.blocked.reason : raw.blocked;
+        row.blocked = { reason: typeof reason === 'string' ? reason.trim().slice(0, 200) : '', since: Number(raw.blocked.since) || Date.now() };
+      }
+
       const labels = idSet(raw.labels ?? raw.tags, label);
       if (labels) row.labels = labels;
       const members = idSet(raw.members ?? raw.users, member);
@@ -215,6 +220,7 @@ export function exportBoard(board, imageBase = '') {
             coverColor: card.cover?.color,
             coverImage: card.cover?.url ?? (card.cover?.img && imageBase + card.cover.img),
             mergeRequest: card.mr,
+            blocked: blockedOf(card) && { reason: blockedOf(card).reason || '', since: blockedOf(card).since },
             checklists: Object.entries(card.checks || {})
               .map(([id, check]) => ({ id, ...check }))
               .sort(byPos)
@@ -265,6 +271,7 @@ export function exportMarkdown(board, now = Date.now()) {
         card.due && `Échéance : ${fmtLocal(card.due)}`,
         checks.length && `Sous-tâches : ${checks.filter((c) => c.done).length}/${checks.length}`,
         card.mr && `Merge request : [${mrNumber(card.mr) ? '!' + mrNumber(card.mr) : card.mr}](${card.mr})`,
+        blockedOf(card) && `Bloquée depuis ${fmtLong(blockedOf(card).since)}${blockedOf(card).reason ? ` : ${oneLine(blockedOf(card).reason)}` : ''}`,
         finishedAt.has(card.id) && `Terminé le ${fmtLong(finishedAt.get(card.id))}`,
       ].filter(Boolean);
       out.push('', `### ${oneLine(card.title)}`);
@@ -347,6 +354,7 @@ Supported fields per card:
 - coverImage       → image URL (must start with http)
 - listAccentColor  → accent color for the list
 - checklists       → [{ "text": "Subtask", "done": false }, ...]
+- blocked          → "Reason" when the task is blocked (optional)
 
 To remove existing items, add a "remove" key at the root level. This can be combined with additions:
 {

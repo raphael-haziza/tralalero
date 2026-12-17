@@ -1,7 +1,7 @@
 // Everything a person can do to a board. Each action turns into a batch of ops
 // (see ops.js) that is applied locally at once and synced by the store.
 import { S, commit, toast, setMe, clientId, closeDialog } from './store.js';
-import { uid, tid, initials, between, isDoneTitle, boardCode, COLOR_KEYS } from './lib.js';
+import { uid, tid, initials, between, isDoneTitle, boardCode, limitActivity, blockedOf, blockActivity, COLOR_KEYS } from './lib.js';
 import { describePlan } from './import.js';
 
 /** The current person's member id, or null when anonymous (or when their profile was deleted). */
@@ -96,6 +96,9 @@ export function renameList(list, title) {
 
 export const setListAccent = (list, accent) => commit([{ k: 'list:' + list.id, p: { accent: accent || null } }]);
 
+/** Sets the list's card limit, or removes it with null. */
+export const setListLimit = (list, limit) => commit([{ k: 'list:' + list.id, p: { limit: limit || null } }, log(limitActivity(list.title, limit))]);
+
 export function deleteList(list) {
   commit([
     ...list.cards.map((card) => ({ k: 'card:' + card.id, d: 1 })),
@@ -123,6 +126,13 @@ export function addCard(list, title) {
 /** Patches a card (merge-patch: null removes a field), with an optional activity entry. */
 export function patchCard(card, patch, activity) {
   commit([{ k: 'card:' + card.id, p: patch }, ...(activity ? [log(activity, card.id)] : [])]);
+}
+
+/** Marks a card « Bloqué » with a reason (may be ''), or unblocks it with null. Changing the reason keeps the date. */
+export function setBlocked(card, reason) {
+  const was = blockedOf(card);
+  if (reason === null) return was && patchCard(card, { blocked: null }, blockActivity(card.title, false));
+  patchCard(card, { blocked: { reason, since: was?.since ?? Date.now() } }, was ? null : blockActivity(card.title, true));
 }
 
 /** The card-patch part of a move: its own history, which the Bilan reads (the activity log is capped). */

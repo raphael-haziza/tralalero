@@ -59,6 +59,7 @@ export function Editable({ value, onSave, class: extra, multiline, label, maxLen
     if (multiline) autosize(field.current);
   }, [editing]);
 
+  if (S.readOnly) return html`<div class=${cls('editable', 'static', extra)}>${value}</div>`; // the client view
   if (!editing) {
     const start = () => setDraft(value);
     return html`<div

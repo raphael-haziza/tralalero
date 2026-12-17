@@ -1,12 +1,12 @@
 // The board screen: header, lists, cards, drag and drop, bulk bar, chat/activity panel.
-import { html, useEffect, useLayoutEffect, useRef } from '../vendor/ui.js';
+import { html, useState, useEffect, useLayoutEffect, useRef } from '../vendor/ui.js';
 import Sortable from '../vendor/sortable.js';
 import {
-  S, set, openDialog, openMenu, pauseRender, toggleCollapsed, cardMatches, filtering, markChatRead, clientId, closePanel, motion,
+  S, set, apiBase, openDialog, openMenu, closeMenu, pauseRender, toggleCollapsed, cardMatches, filtering, markChatRead, clientId, closePanel, motion,
 } from './store.js';
 import * as act from './actions.js';
 import { Icon, Avatar, Editable, MenuItem, autosize } from './ui.js';
-import { cls, ACCENTS, accentLabel, isHex, isHttpsUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName, mrNumber } from './lib.js';
+import { cls, ACCENTS, accentLabel, isHex, isHttpsUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName, mrNumber, listLimit, blockedOf } from './lib.js';
 
 // ─── Drag and drop ───────────────────────────────────────────────────────────
 
@@ -98,6 +98,7 @@ function useSortable(ref, options, onDrop) {
       dragClass: 'dragging',
       scrollSensitivity: 100,
       scrollSpeed: 10,
+      disabled: S.readOnly, // the client view: nothing moves
       ...options,
       onMove(e) {
         markTarget(e.to);
@@ -153,7 +154,28 @@ const togglePanel = (name) => (S.panel === name && !S.panelClosing ? closePanel(
 /** Cartes and Dessin are two scenes side by side; ← / → or the header button move between them. */
 export const goTo = (view) => view !== S.view && set({ view, selecting: false, selected: new Set() });
 
+/** The client view's header: the title, a clear « read-only » mark, search, Dessin and Bilan. Nothing that edits. */
+function ViewHeader() {
+  return html`<header class="bar">
+    <a class="brand" href="#" title="Tralalero" aria-label="Accueil"><img src="logo.webp" alt="" width="36" height="36" /></a>
+    <div class="editable static board-title">${S.board.title || 'Sans titre'}</div>
+    <span class="view-mark"><${Icon} name="eye" />Vue client · lecture seule</span>
+    ${S.status === 'offline' && html`<span class="sync"><${Icon} name="cloud-slash" /><span>Hors ligne</span></span>`}
+    <span class="grow" />
+    ${S.view === 'cards' &&
+    html`<label class=${cls('search', S.query && 'has-query')}>
+      <${Icon} name="magnifying-glass" />
+      <input id="search" type="search" placeholder="Rechercher…" aria-label="Rechercher une carte" value=${S.query} onInput=${(e) => set({ query: e.target.value })} />
+    </label>`}
+    <button type="button" class="bar-btn view-toggle" title=${S.view === 'canvas' ? 'Cartes (←)' : 'Dessin (→)'} onClick=${() => goTo(S.view === 'canvas' ? 'cards' : 'canvas')}>
+      <${Icon} name=${S.view === 'canvas' ? 'kanban' : 'pencil-simple'} key=${S.view} /><span>${S.view === 'canvas' ? 'Cartes' : 'Dessin'}</span>
+    </button>
+    <button type="button" class="bar-btn" onClick=${() => openDialog('bilan')}><${Icon} name="chart-line-up" /><span>Bilan</span></button>
+  </header>`;
+}
+
 export function Header() {
+  if (S.readOnly) return html`<${ViewHeader} />`;
   const { board } = S;
   const me = board.memberById.get(S.me);
   const filters = S.fMembers.size + S.fLabels.size;
@@ -289,7 +311,7 @@ export function Board() {
 
   return html`<main class="board">
     <div class="lists" ref=${lists}>${S.board.lists.map((list) => html`<${List} key=${list.id} list=${list} />`)}</div>
-    <${AddList} />
+    ${!S.readOnly && html`<${AddList} />`}
   </main>`;
 }
 
@@ -309,7 +331,7 @@ function List({ list }) {
       onKeyDown=${(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleCollapsed(list.id))}
     >
       <${Icon} name="caret-right" />
-      <span class="count">${list.cards.length}</span>
+      <${Count} list=${list} />
       <span class="collapsed-title">${list.title}</span>
     </section>`;
   }
@@ -317,19 +339,55 @@ function List({ list }) {
   return html`<section class="list" data-id=${list.id} style=${style}>
     <header class="list-head">
       <${Editable} class="list-title" value=${list.title} label="Nom de la liste" maxLength=${80} onSave=${(title) => act.renameList(list, title)} />
-      <span class="count">${filtering() ? `${cards.length}/${list.cards.length}` : list.cards.length}</span>
-      <button type="button" class="icon-btn" aria-label="Actions de la liste" onClick=${(e) => openMenu(e.currentTarget, () => html`<${ListMenu} id=${list.id} />`, 'end')}>
+      <${Count} list=${list} shown=${filtering() ? cards.length : null} />
+      ${!S.readOnly &&
+      html`<button type="button" class="icon-btn" aria-label="Actions de la liste" onClick=${(e) => openMenu(e.currentTarget, () => html`<${ListMenu} id=${list.id} />`, 'end')}>
         <${Icon} name="dots-three" />
-      </button>
+      </button>`}
     </header>
     <${Cards} list=${list} cards=${cards} />
-    ${!S.selecting && html`<${Composer} list=${list} />`}
+    ${!S.selecting && !S.readOnly && html`<${Composer} list=${list} />`}
   </section>`;
+}
+
+/**
+ * The card counter: « 5 », « 2/5 » while filtering, « 3 / 3 » against the list's limit. A list over
+ * its limit gets the warning colour; nothing is ever blocked.
+ */
+function Count({ list, shown = null }) {
+  const n = list.cards.length;
+  const limit = listLimit(list);
+  const over = limit !== null && n > limit;
+  const tip = limit === null ? undefined : over ? `${plural(n, 'carte', 'cartes')} pour une limite de ${limit}` : `Limite : ${plural(limit, 'carte', 'cartes')}`;
+  return html`<span class=${cls('count', over && 'over')} title=${tip}>${shown !== null ? `${shown}/${n}` : limit !== null ? `${n} / ${limit}` : n}</span>`;
+}
+
+/** The list menu's « Limite de cartes… » field. Enter or OK saves; empty or 0 removes the limit. */
+function LimitField({ list }) {
+  const field = useRef(null);
+  useEffect(() => void requestAnimationFrame(() => field.current?.focus()), []); // after the menu takes focus
+  const limit = listLimit(list);
+  const save = (e) => {
+    e.preventDefault();
+    const value = Math.floor(Number(e.target.elements.limit.value)) || null;
+    closeMenu();
+    if (value !== limit) act.setListLimit(list, value > 0 ? value : null);
+  };
+  return html`
+    <div class="menu-label">Limite de cartes</div>
+    <form class="menu-field row" onSubmit=${save}>
+      <input name="limit" type="number" inputmode="numeric" min="0" max="999" step="1" class="input" value=${limit ?? ''} placeholder="Aucune" aria-label="Nombre maximum de cartes" ref=${field} />
+      <button type="submit" class="btn">OK</button>
+    </form>
+    ${limit !== null && html`<${MenuItem} icon="x" onClick=${() => act.setListLimit(list, null)}>Retirer la limite<//>`}
+  `;
 }
 
 function ListMenu({ id }) {
   const list = S.board.lists.find((l) => l.id === id);
+  const [limiting, setLimiting] = useState(false);
   if (!list) return null;
+  if (limiting) return html`<${LimitField} list=${list} />`;
   const remove = () =>
     list.cards.length === 0
       ? act.deleteList(list)
@@ -343,6 +401,7 @@ function ListMenu({ id }) {
   return html`
     <${MenuItem} icon="plus" onClick=${() => set({ composing: id })}>Ajouter une carte<//>
     <${MenuItem} icon="arrows-in-line-horizontal" onClick=${() => toggleCollapsed(id)}>Replier la liste<//>
+    <${MenuItem} icon="gauge" keepOpen onClick=${() => setLimiting(true)}>Limite de cartes…${listLimit(list) ? ` (${listLimit(list)})` : ''}<//>
     <div class="menu-label">Couleur de la liste</div>
     <div class="menu-swatches">
       ${ACCENTS.map(
@@ -358,7 +417,7 @@ function ListMenu({ id }) {
 function Cards({ list, cards }) {
   const ref = useRef(null);
   const sortable = useSortable(ref, { group: 'cards', draggable: '.card', emptyInsertThreshold: 6 }, act.moveCard);
-  useEffect(() => sortable.current.option('disabled', S.selecting));
+  useEffect(() => sortable.current.option('disabled', S.selecting || S.readOnly));
   const done = isDoneTitle(list.title);
 
   return html`<div
@@ -366,7 +425,7 @@ function Cards({ list, cards }) {
     ref=${ref}
     data-id=${list.id}
     data-empty=${filtering() ? 'Aucun résultat' : 'Aucune carte pour l’instant'}
-    onClick=${(e) => e.target === e.currentTarget && !list.cards.length && !S.selecting && set({ composing: list.id })}
+    onClick=${(e) => e.target === e.currentTarget && !list.cards.length && !S.selecting && !S.readOnly && set({ composing: list.id })}
   >
     ${cards.map((card) => html`<${Card} key=${card.id} card=${card} done=${done} />`)}
   </div>`;
@@ -374,7 +433,7 @@ function Cards({ list, cards }) {
 
 export const coverUrl = (cover) =>
   typeof cover?.img === 'string' && /^[a-z0-9]{1,32}$/.test(cover.img)
-    ? `/api/boards/${S.boardId}/img/${cover.img}`
+    ? `${apiBase()}/img/${cover.img}`
     : isHttpsUrl(cover?.url)
       ? cover.url
       : null;
@@ -415,7 +474,8 @@ function Card({ card, done }) {
   const checked = checks.filter((c) => c.done).length;
   const comments = Object.keys(card.comments || {}).length;
   const selected = S.selected.has(card.id);
-  const hasMeta = Boolean(card.due || card.desc || comments || checks.length || members.length || card.mr);
+  const blocked = blockedOf(card);
+  const hasMeta = Boolean(blocked || card.due || card.desc || comments || checks.length || members.length || card.mr);
   const open = () => (S.selecting ? toggleIn('selected', card.id) : openDialog('card', { id: card.id }));
 
   return html`<article
@@ -433,6 +493,7 @@ function Card({ card, done }) {
     <div class="card-title">${card.title}</div>
     ${hasMeta &&
     html`<div class="card-meta">
+      ${blocked && html`<span class="badge blocked" title=${blocked.reason ? `Bloquée : ${blocked.reason}` : 'Bloquée'}>Bloqué</span>`}
       ${card.due && dueBadge(card.due, done)}
       ${card.desc && html`<span class="badge" title="Cette carte a une description"><${Icon} name="text-align-left" /></span>`}
       ${comments > 0 && html`<span class="badge" title="Commentaires"><${Icon} name="chat-circle" />${comments}</span>`}

@@ -4,7 +4,7 @@ import { S, openDialog, closeDialog, openMenu, closeMenu, toast } from './store.
 import * as act from './actions.js';
 import { Icon, Avatar, Editable, Dialog, MenuItem, autosize } from './ui.js';
 import { Cover, coverUrl, Faces, othersHere } from './board.js';
-import { cls, ACCENTS, accentLabel, isHttpUrl, isHttpsUrl, isDoneTitle, fmtDateTime, toLocalInput, byPos, authorName, mrNumber } from './lib.js';
+import { cls, ACCENTS, accentLabel, isHttpUrl, isHttpsUrl, isDoneTitle, fmtDateTime, toLocalInput, byPos, authorName, mrNumber, blockedOf } from './lib.js';
 
 // ─── Markdown ────────────────────────────────────────────────────────────────
 
@@ -45,6 +45,7 @@ function Description({ card }) {
     field.current.focus();
   }, [editing]);
 
+  if (S.readOnly) return card.desc ? html`<section class="field"><${Markdown} text=${card.desc} /></section>` : null;
   if (!editing) {
     const edit = () => setDraft(card.desc || '');
     // A click edits, unless it follows a link or ends a text selection. Keyboard users get a button.
@@ -108,7 +109,8 @@ function Checklist({ card }) {
     field.value = '';
   };
 
-  if (!checks.length && !adding) {
+  if (!checks.length && (!adding || S.readOnly)) {
+    if (S.readOnly) return null;
     return html`<section class="field">
       <button type="button" class="ghost-link" onClick=${() => setAdding(true)}><${Icon} name="check-square" />Ajouter une sous-tâche</button>
     </section>`;
@@ -127,16 +129,19 @@ function Checklist({ card }) {
             type="checkbox"
             checked=${Boolean(check.done)}
             aria-label=${check.text}
+            disabled=${S.readOnly}
             onChange=${() => act.setCheck(card, check.id, { done: !check.done }, check.done ? 'a décoché une sous-tâche' : 'a coché une sous-tâche')}
           />
           <${Editable} class="check-text" value=${check.text} label="Sous-tâche" maxLength=${300} onSave=${(text) => act.setCheck(card, check.id, { text })} />
-          <button type="button" class="icon-btn subtle" aria-label="Supprimer la sous-tâche" onClick=${() => act.setCheck(card, check.id, null)}>
+          ${!S.readOnly &&
+          html`<button type="button" class="icon-btn subtle" aria-label="Supprimer la sous-tâche" onClick=${() => act.setCheck(card, check.id, null)}>
             <${Icon} name="trash" />
-          </button>
+          </button>`}
         </li>`,
       )}
     </ul>
-    <form onSubmit=${add}>
+    ${!S.readOnly &&
+    html`<form onSubmit=${add}>
       <input
         name="text"
         class="input quiet"
@@ -146,7 +151,7 @@ function Checklist({ card }) {
         autofocus=${adding && !checks.length}
         onBlur=${(e) => !e.target.value.trim() && !checks.length && setAdding(false)}
       />
-    </form>
+    </form>`}
   </section>`;
 }
 
@@ -165,8 +170,10 @@ function Comments({ card }) {
     autosize(field);
   };
 
+  if (S.readOnly && !comments.length) return null;
   return html`<section class="field">
-    <form class="row top" onSubmit=${send}>
+    ${!S.readOnly &&
+    html`<form class="row top" onSubmit=${send}>
       <${Avatar} member=${memberById.get(S.me)} />
       <textarea
         name="text"
@@ -179,7 +186,7 @@ function Comments({ card }) {
         onKeyDown=${(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), e.target.form.requestSubmit())}
       />
       <button type="submit" class="btn primary square" aria-label="Envoyer le commentaire"><${Icon} name="paper-plane-right" /></button>
-    </form>
+    </form>`}
     <ul class="comments">
       ${comments.map((comment) => {
         const who = memberById.get(comment.by);
@@ -188,9 +195,10 @@ function Comments({ card }) {
           <div class="comment">
             <div class="comment-head">
               <b>${authorName(comment, who)}</b><time>${fmtDateTime(comment.ts)}</time>
-              <button type="button" class="icon-btn subtle" aria-label="Supprimer le commentaire" onClick=${() => act.removeComment(card, comment.id)}>
+              ${!S.readOnly &&
+              html`<button type="button" class="icon-btn subtle" aria-label="Supprimer le commentaire" onClick=${() => act.removeComment(card, comment.id)}>
                 <${Icon} name="trash" />
-              </button>
+              </button>`}
             </div>
             <p>${comment.text}</p>
           </div>
@@ -231,6 +239,25 @@ function MembersMenu({ id }) {
       (member) => html`<${MenuItem} key=${member.id} keepOpen icon=${html`<${Avatar} member=${member} />`} checked=${Boolean(card.members?.[member.id])} onClick=${() => act.toggleOnCards([card], 'members', member)}>${member.name}<//>`,
     )}
     <hr /><${MenuItem} icon="users" onClick=${() => openDialog('settings')}>Gérer les membres<//>
+  `;
+}
+
+/** The « Bloqué » pill's field: an optional reason; Enter blocks the card (or saves the new reason). */
+function BlockedMenu({ id }) {
+  const card = cardOf(id);
+  const field = useRef(null);
+  useEffect(() => void requestAnimationFrame(() => field.current?.focus()), []); // after the menu takes focus
+  if (!card) return null;
+  const save = (e) => {
+    e.preventDefault();
+    closeMenu();
+    act.setBlocked(card, e.target.elements.reason.value.trim());
+  };
+  return html`
+    <div class="menu-label">Bloquée</div>
+    <form class="menu-field" onSubmit=${save}>
+      <input name="reason" class="input" maxlength="200" placeholder="Raison, facultative" aria-label="Raison du blocage" value=${blockedOf(card)?.reason || ''} ref=${field} />
+    </form>
   `;
 }
 
@@ -303,7 +330,25 @@ function MoreMenu({ id, onDelete }) {
 // ─── Dialog ──────────────────────────────────────────────────────────────────
 
 /** One compact row of properties; each pill opens a floating menu. */
+/** The client view's properties: the same facts, nothing to click. */
+function ViewProps({ card }) {
+  const { board } = S;
+  const list = board.lists.find((l) => l.id === card.list);
+  const labels = board.labels.filter((label) => card.labels?.[label.id]);
+  const members = board.members.filter((member) => card.members?.[member.id]);
+  const blocked = blockedOf(card);
+  return html`<div class="props static">
+    <span class="prop">${list?.title}</span>
+    ${labels.map((label) => html`<span key=${label.id} class=${'label c-' + label.color}>${label.name}</span>`)}
+    ${members.length > 0 && html`<span class="prop"><span class="avatars">${members.map((m) => html`<${Avatar} key=${m.id} member=${m} />`)}</span></span>`}
+    ${card.due && html`<span class="prop"><${Icon} name="calendar-blank" />${fmtDateTime(card.due)}</span>`}
+    ${isHttpUrl(card.mr) && html`<a class="prop" href=${card.mr} target="_blank" rel="noopener noreferrer" title=${card.mr}><${Icon} name="git-merge" />${mrNumber(card.mr) ? `MR !${mrNumber(card.mr)}` : 'MR'}</a>`}
+    ${blocked && html`<span class="prop late" title=${blocked.reason || undefined}><${Icon} name="prohibit" />Bloqué${blocked.reason ? ` : ${blocked.reason}` : ''}</span>`}
+  </div>`;
+}
+
 function Props({ card }) {
+  if (S.readOnly) return html`<${ViewProps} card=${card} />`;
   const { board } = S;
   const list = board.lists.find((l) => l.id === card.list);
   const labels = board.labels.filter((label) => card.labels?.[label.id]);
@@ -312,6 +357,7 @@ function Props({ card }) {
   const left = card.due ? new Date(card.due).getTime() - Date.now() : NaN;
   const tone = Number.isNaN(left) ? '' : isDoneTitle(list?.title) ? 'ok' : left < 0 ? 'late' : left < 864e5 ? 'soon' : '';
   const menu = (Menu) => (e) => openMenu(e.currentTarget, () => html`<${Menu} id=${card.id} />`);
+  const blocked = blockedOf(card);
 
   return html`<div class="props">
     <button type="button" class="prop" aria-label="Liste" onClick=${menu(ListMenu)}>${list?.title}<${Icon} name="caret-down" class="caret" /></button>
@@ -338,6 +384,12 @@ function Props({ card }) {
           <button type="button" class="prop-x" aria-label="Retirer la merge request" onClick=${() => act.patchCard(card, { mr: null })}><${Icon} name="x" /></button>
         </span>`
       : html`<button type="button" class="prop muted" onClick=${menu(MergeRequestMenu)}><${Icon} name="git-merge" />Merge request</button>`}
+    ${blocked
+      ? html`<span class="prop-wrap set">
+          <button type="button" class="prop late" title=${blocked.reason || undefined} onClick=${menu(BlockedMenu)}><${Icon} name="prohibit" />Bloqué</button>
+          <button type="button" class="prop-x" aria-label="Débloquer" onClick=${() => act.setBlocked(card, null)}><${Icon} name="x" /></button>
+        </span>`
+      : html`<button type="button" class="prop muted" onClick=${menu(BlockedMenu)}><${Icon} name="prohibit" />Bloqué</button>`}
   </div>`;
 }
 
@@ -397,7 +449,7 @@ export function CardDialog({ id, dkey, top, closing }) {
     <header class="card-head">
       <${Editable} multiline class="card-name" value=${card.title} label="Titre de la carte" maxLength=${500} onSave=${(title) => act.patchCard(card, { title })} />
       <${Faces} members=${othersHere(card.id)} label="Aussi ouverte par" />
-      <button type="button" class="icon-btn" aria-label="Plus d’options" onClick=${(e) => openMenu(e.currentTarget, () => html`<${MoreMenu} id=${id} onDelete=${remove} />`, 'end')}><${Icon} name="dots-three" /></button>
+      ${!S.readOnly && html`<button type="button" class="icon-btn" aria-label="Plus d’options" onClick=${(e) => openMenu(e.currentTarget, () => html`<${MoreMenu} id=${id} onDelete=${remove} />`, 'end')}><${Icon} name="dots-three" /></button>`}
       <button type="button" class="icon-btn" aria-label="Fermer" onClick=${() => closeDialog(dkey)}><${Icon} name="x" /></button>
     </header>
 

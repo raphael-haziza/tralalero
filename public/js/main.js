@@ -1,4 +1,4 @@
-// Entry point: routing (#CODE in the address is the board), the app shell, motion, global shortcuts.
+// Entry point: routing (#CODE in the address is the board, #v/<token> its client view), the app shell, motion, global shortcuts.
 import { html, render } from '../vendor/ui.js';
 import { S, subscribe, set, openBoard, closeBoard, closePanel, filtering, motion } from './store.js';
 import { BOARD_CODE } from './lib.js';
@@ -111,9 +111,12 @@ subscribe(paint);
 // ─── Routing ─────────────────────────────────────────────────────────────────
 
 function route() {
+  const view = /^#v\/([\w-]{43})$/.exec(location.hash)?.[1]; // the client view: #v/<token>
   const code = decodeURIComponent(location.hash.slice(1)).trim().toUpperCase();
-  if (BOARD_CODE.test(code)) {
-    if (code !== S.boardId) openBoard(code);
+  if (view) {
+    if (view !== S.boardId) openBoard(view, true);
+  } else if (BOARD_CODE.test(code)) {
+    if (code !== S.boardId || S.readOnly) openBoard(code);
   } else {
     closeBoard();
   }
@@ -137,7 +140,7 @@ addEventListener('keydown', (e) => {
   } else if (e.key === '/') {
     e.preventDefault();
     document.getElementById('search').focus();
-  } else if (e.key.toLowerCase() === 'n') {
+  } else if (e.key.toLowerCase() === 'n' && !S.readOnly) {
     e.preventDefault();
     set({ composing: '+list' });
   }

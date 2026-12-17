@@ -176,6 +176,7 @@ export function BilanDialog({ top, closing }) {
                 <${Figure} label="En revue" value=${stats.review} />
                 <${Figure} label="Durée moyenne" value=${fmtDuration(stats.cycle)} hint="d’En cours à Terminé" />
                 <${Figure} label="Temps en revue" value=${fmtDuration(stats.inReview)} hint="par carte, en moyenne" />
+                <${Figure} label="Bloquées" value=${stats.blocked.length} />
               </div>
 
               <section class="field">
@@ -219,6 +220,19 @@ export function BilanDialog({ top, closing }) {
                     : html`<p class="all-clear"><${Icon} name="check" />Aucune carte en attente.</p>`}
                 </section>
               </div>
+
+              ${stats.blocked.length > 0 &&
+              html`<section class="field">
+                <h3>Bloquées</h3>
+                <ul class="stuck">
+                  ${stats.blocked.map(
+                    ({ card, since, reason }) => html`<li key=${card.id}>
+                      <button type="button" class="stuck-title" onClick=${() => openDialog('card', { id: card.id })}>${card.title}</button>
+                      <span class="hint">${reason ? `${reason} · ` : ''}depuis ${fmtDuration(Date.now() - since)}</span>
+                    </li>`,
+                  )}
+                </ul>
+              </section>`}
             </div>
             <div class="row end bilan-foot">
               <button type="button" class="btn" disabled=${busy} onClick=${save}><${Icon} name="image" />${busy ? 'Création…' : 'Télécharger en image'}</button>

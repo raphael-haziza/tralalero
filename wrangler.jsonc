@@ -5,11 +5,20 @@
   "compatibility_date": "2026-10-01",
   // Files in public/ are served directly; anything else (i.e. /api/*) reaches the Worker.
   "assets": { "directory": "./public" },
+  // BOARD: one object per board. VAULT: a single object holding every board's automatic copies.
   "durable_objects": {
-    "bindings": [{ "name": "BOARD", "class_name": "Board" }]
+    "bindings": [
+      { "name": "BOARD", "class_name": "Board" },
+      { "name": "VAULT", "class_name": "Vault" }
+    ]
   },
   // SQLite-backed Durable Objects are the only kind available on the free plan.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Board"] },
+    { "tag": "v2", "new_sqlite_classes": ["Vault"] }
+  ],
+  // Hourly copies of the boards that changed (see Vault in src/worker.js).
+  "triggers": { "crons": ["0 * * * *"] },
   // A board code is its only password, so one address may only try so many a minute (see src/worker.js).
   // Approximate and counted per Cloudflare location. 120 leaves room for a classroom behind one address.
   // The AI endpoint (/mcp) counts separately, at 600: a class of busy assistants behind one address.

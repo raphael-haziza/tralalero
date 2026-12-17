@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { unstable_startWorker } from 'wrangler';
+import { MAX_HTML } from '../public/js/ops.js';
 
 let worker, base;
 before(async () => {
@@ -601,4 +602,269 @@ test('rate limit: an address trying too many codes is refused for the minute', a
   assert.equal(refused.headers.get('retry-after'), '60');
   assert.equal((await api('RLIMIT/img/nope', from(ip))).status, 404, 'image reads are not counted');
   assert.equal((await api('RLIMIT', from(`${ip}1`))).status, 200, 'other addresses are not affected');
+});
+
+// ─── Automatic copies (the Vault) ────────────────────────────────────────────
+
+const HOUR = 3600e3;
+/** Runs the hourly Cron Trigger as of `time` (ms), without waiting for the clock. */
+const hourly = async (time) => {
+  const res = await fetch(new URL(`/cdn-cgi/local/scheduled?time=${time}`, base));
+  assert.equal(res.status, 200, await res.text());
+};
+/** Copies whatever earlier tests (and runs) left changed, so a test sees only its own boards. */
+const flush = async () => {
+  for (let i = 0; i < 3; i++) await hourly(1000); // one run copies up to 40 boards
+};
+const newCode = () => 'V' + crypto.randomUUID().replace(/\W/g, '').slice(0, 5).toUpperCase(); // copies outlive boards
+const copies = async (id) => (await api(`${id}/copies`)).json();
+const rename = async (id, title) => {
+  const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_board', arguments: { title } } };
+  assert.equal((await api(`${id}/mcp`, { method: 'POST', body: JSON.stringify(body) })).status, 200);
+};
+
+test('vault: a board that changed is copied at the hourly run, one that did not is not', async () => {
+  await flush();
+  const [a, b] = [newCode(), newCode()];
+  assert.deepEqual(await copies(a), { copies: [], images: 0 }, 'a board never seen has no copies');
+  await create(a);
+  await create(b);
+  const t = Date.now() - 3 * HOUR;
+  await hourly(t);
+  assert.deepEqual((await copies(a)).copies, [t]);
+  assert.deepEqual((await copies(b)).copies, [t]);
+
+  await rename(a, 'Changé');
+  const c = connect(b);
+  await c.next();
+  c.send('chat', [{ k: 'chat:000000001aaaa', v: { text: 'bonjour', ts: 1, client: 'z' } }]);
+  await c.next();
+  c.ws.close();
+  await hourly(t + HOUR);
+  assert.deepEqual((await copies(a)).copies, [t + HOUR, t]);
+  assert.deepEqual((await copies(b)).copies, [t], 'the chat is not in copies, so chatting makes none');
+  await hourly(t + 2 * HOUR);
+  assert.deepEqual((await copies(a)).copies, [t + HOUR, t], 'nothing changed: no new copy');
+  assert.equal((await api(`${b}/copies/${t}`, { method: 'POST' })).status, 200);
+  assert.equal((await snapshot(b))['chat:000000001aaaa']?.text, 'bonjour', 'restoring a copy keeps the chat');
+});
+
+test('vault: every copy of the last 24 hours, then the last of each day for 7 days', async () => {
+  await flush();
+  const id = newCode();
+  await create(id);
+  // A change and a run every 6 hours for 10 days: 02:00, 08:00, 14:00, 20:00 UTC (03:00…21:00 in Paris).
+  const start = Date.UTC(2030, 0, 1, 2);
+  for (let i = 0; i <= 40; i++) {
+    await rename(id, `Version ${i}`);
+    await hourly(start + i * 6 * HOUR);
+  }
+  const at = (day, hour) => Date.UTC(2030, 0, day, hour);
+  assert.deepEqual((await copies(id)).copies, [
+    at(11, 2), at(10, 20), at(10, 14), at(10, 8), at(10, 2), // the last 24 hours, all of them
+    at(9, 20), at(8, 20), at(7, 20), at(6, 20), at(5, 20), at(4, 20), at(3, 20), // then the day's last, 7 days
+  ]);
+});
+
+test('vault: images are stored once per board, and a deleted board comes back from a copy', async () => {
+  await flush();
+  const id = newCode();
+  const { c, img } = await fullBoard(id);
+  c.ws.close();
+  const backup = await (await api(`${id}/backup`)).json();
+  const t = Date.now() - 2 * HOUR;
+  await hourly(t);
+  await rename(id, 'Renommé');
+  await hourly(t + HOUR);
+  assert.deepEqual(await copies(id), { copies: [t + HOUR, t], images: 1 }, 'two copies, one stored image');
+
+  await rename(id, 'Juste avant');
+  assert.equal((await api(id, { method: 'DELETE' })).status, 204);
+  const kept = await copies(id);
+  assert.equal(kept.copies.length, 3, 'deleting takes a last copy, and keeps the others');
+  assert.ok(kept.copies[0] > t + HOUR);
+  assert.equal(kept.images, 1);
+  assert.equal((await api(id)).status, 404);
+
+  assert.equal((await api(`${id}/copies/${t}`, { method: 'POST' })).status, 200);
+  assert.deepEqual(await snapshot(id), withoutChat(backup.rows), 'the board is back as it was at that hour');
+  assert.deepEqual(new Uint8Array(await (await api(`${id}/img/${img}`)).arrayBuffer()), PNG, 'with its image');
+  assert.deepEqual((await (await api(`${id}/trash`)).json()).map((x) => x.cards), [['Deux']], 'and its trash');
+  assert.equal((await api(`${id}/copies/123`, { method: 'POST' })).status, 404);
+  assert.equal((await api(`${id}/copies`, { method: 'DELETE' })).status, 400);
+});
+
+test('MCP: list limits and blocked cards, flagged in get_board', async () => {
+  await api('MCPWIP', { method: 'DELETE' });
+  await create('MCPWIP', {
+    meta: { title: 'WIP' },
+    'list:rev': { title: 'Revue', pos: 1000 },
+    'card:a': { list: 'rev', pos: 1000, title: 'Login' },
+    'card:b': { list: 'rev', pos: 2000, title: 'Signup' },
+    'member:marie': { name: 'Marie', initials: 'M', color: 'red', pos: 1000 },
+  });
+  let n = 0;
+  const call = async (name, args = {}) => {
+    const body = { jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } };
+    const r = (await (await api('MCPWIP/mcp?as=marie', { method: 'POST', body: JSON.stringify(body) })).json()).result;
+    return { text: r.content[0].text, error: Boolean(r.isError) };
+  };
+  const acts = async () => Object.entries(await snapshot('MCPWIP')).filter(([k]) => k.startsWith('act:')).map(([, v]) => v.text);
+
+  assert.equal((await call('update_list', { list: 'Revue', limit: 1 })).error, false);
+  assert.equal((await snapshot('MCPWIP'))['list:rev'].limit, 1);
+  let board = (await call('get_board')).text;
+  assert.match(board, /## Revue \[rev\] \(2 cards, limit 1, OVER LIMIT\)/);
+  assert.match(board, /Over their card limit: « Revue » \(2\/1\)\. Suggest reviewing/);
+  assert.equal((await call('update_list', { list: 'Revue', limit: '2' })).error, false, 'a number as text is understood');
+  assert.match((await call('get_board')).text, /\(2 cards, limit 2\)/);
+  assert.equal((await call('update_list', { list: 'Revue', limit: -1 })).error, true);
+  assert.equal((await call('update_list', { list: 'Revue', limit: 0 })).error, false);
+  assert.equal((await snapshot('MCPWIP'))['list:rev'].limit, undefined, '0 removes it');
+
+  assert.equal((await call('update_card', { card: 'Login', blocked: 'attend l’API' })).error, false);
+  const { since } = (await snapshot('MCPWIP'))['card:a'].blocked;
+  assert.ok(since > Date.now() - 60e3);
+  board = (await call('get_board')).text;
+  assert.match(board, /\[a\] Login · BLOCKED since \d{4}-\d\d-\d\d: attend l’API/);
+  assert.match(board, /Blocked cards: « Login » \[a\] \(attend l’API\)\. Raise them/);
+  assert.match((await call('get_card', { card: 'a' })).text, /BLOCKED since/);
+  await call('update_card', { card: 'Login', blocked: 'autre raison' });
+  assert.deepEqual((await snapshot('MCPWIP'))['card:a'].blocked, { reason: 'autre raison', since }, 'a new reason keeps the date');
+  assert.equal((await call('update_card', { card: 'Login', blocked: false })).error, false);
+  assert.equal((await snapshot('MCPWIP'))['card:a'].blocked, undefined);
+  assert.equal((await call('update_card', { card: 'Login', blocked: 3 })).error, true);
+  assert.doesNotMatch((await call('get_board')).text, /Blocked cards/);
+
+  const log = await acts();
+  for (const text of [
+    'a limité la liste « Revue » à 1 carte',
+    'a limité la liste « Revue » à 2 cartes',
+    'a retiré la limite de la liste « Revue »',
+    'a marqué « Login » comme bloquée',
+    'a débloqué « Login »',
+  ]) assert.ok(log.includes(text), text);
+});
+
+// ─── Client view (« Vue client ») ────────────────────────────────────────────
+
+test('client view: read-only, never the code nor the chat, cut when turned off', async () => {
+  const id = newCode();
+  const { c, img } = await fullBoard(id);
+  const link = (method) => api(`${id}/view`, { method }).then((res) => res.json());
+  assert.deepEqual(await link('GET'), { token: null }, 'off by default');
+  const { token } = await link('POST');
+  assert.match(token, /^[\w-]{43}$/);
+  assert.ok(!token.toUpperCase().includes(id), 'the token is not the code');
+  assert.deepEqual(await link('GET'), { token });
+
+  const viewApi = (path, init) => fetch(new URL(`/api/views/${token}/${path}`, base), init);
+  const watcher = (t = token) => {
+    const ws = new WebSocket(new URL(`/api/views/${t}/ws`, base.replace('http', 'ws')));
+    const inbox = [];
+    const waiting = [];
+    ws.onmessage = (e) => (waiting.length ? waiting.shift()(JSON.parse(e.data)) : inbox.push(JSON.parse(e.data)));
+    const closed = new Promise((r) => (ws.onclose = r));
+    return { ws, closed, next: () => (inbox.length ? Promise.resolve(inbox.shift()) : new Promise((r) => waiting.push(r))) };
+  };
+  const v = watcher();
+  const snap = await v.next();
+  assert.equal(snap.t, 'snap');
+  assert.ok(snap.rows['card:1'] && snap.rows.meta, 'the board is there');
+  assert.ok(!Object.keys(snap.rows).some((k) => k.startsWith('chat:')), 'never the chat');
+  assert.ok(!JSON.stringify(snap).includes(id), 'nor the code');
+
+  // Whatever the view sends is ignored; the team's changes reach it live, without their chat.
+  v.ws.send(JSON.stringify({ t: 'ops', id: 'hack', ops: [{ k: 'card:1', p: { title: 'Piraté' } }] }));
+  v.ws.send(JSON.stringify({ t: 'here', who: 'm', card: null }));
+  c.send('chat2', [{ k: 'chat:000000005aaaa', v: { text: 'entre nous', ts: 9, client: 'z' } }]);
+  c.send('mix', [{ k: 'card:1', p: { title: 'Nouveau titre' } }, { k: 'chat:000000006aaaa', v: { text: 'secret aussi', ts: 10, client: 'z' } }]);
+  const seen = await v.next();
+  assert.deepEqual([seen.t, seen.id, seen.ops], ['ops', 'mix', [{ k: 'card:1', p: { title: 'Nouveau titre' } }]], 'chat-only batches are skipped, chat ops cut out');
+  let msg;
+  do msg = await c.next();
+  while (msg.id !== 'mix');
+  assert.equal((await snapshot(id))['card:1'].title, 'Nouveau titre', 'the view changed nothing');
+
+  // Only its images are reachable with the token, and only to read.
+  assert.deepEqual(new Uint8Array(await (await viewApi(`img/${img}`)).arrayBuffer()), PNG);
+  assert.equal((await viewApi(`img/${img}`, { method: 'DELETE' })).status, 404);
+  for (const path of ['backup', 'trash', 'mcp', 'img', 'view', 'copies', '']) assert.equal((await viewApi(path)).status, 404, path);
+  assert.equal((await viewApi('mcp', { method: 'POST', body: '{}' })).status, 404);
+
+  // Turned off: open views are cut, and the token opens nothing any more.
+  assert.deepEqual(await link('DELETE'), { token: null });
+  assert.equal((await v.next()).t, 'missing');
+  await v.closed;
+  assert.equal((await watcher().next()).t, 'missing');
+  assert.equal((await viewApi(`img/${img}`)).status, 404);
+  const again = await link('POST');
+  assert.notEqual(again.token, token, 'turned on again: a new token');
+  assert.equal((await watcher().next()).t, 'missing', 'the old one stays dead');
+  const fresh = watcher(again.token);
+  assert.equal((await fresh.next()).t, 'snap');
+  fresh.ws.close();
+  c.ws.close();
+
+  assert.equal((await api(id, { method: 'DELETE' })).status, 204);
+  assert.equal((await watcher(again.token).next()).t, 'missing', 'a deleted board takes its link with it');
+});
+
+test('the HTML-shape frame is isolated by its own CSP', async () => {
+  const res = await fetch(new URL('/api/frame', base));
+  assert.equal(res.status, 200);
+  const csp = res.headers.get('content-security-policy');
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /script-src 'unsafe-inline';/, 'inline scripts only, none from the app');
+  assert.doesNotMatch(csp, /connect-src|https?:/, 'no network');
+});
+
+test('MCP: a mockup screen and a live HTML page in one call, size-capped', async () => {
+  const id = newCode();
+  await create(id, { meta: { title: 'M' } });
+  let n = 0;
+  const call = async (name, args = {}) => {
+    const res = await api(`${id}/mcp`, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }) });
+    const r = (await res.json()).result;
+    return { text: r.content[0].text, error: Boolean(r.isError) };
+  };
+  const page = '<style>b{color:red}</style><b id=t>0</b><script>t.textContent = 1 + 1</script>';
+  const drawn = await call('draw', {
+    add: [
+      { type: 'wire', kind: 'phone', x: 0, y: 0 },
+      { type: 'wire', kind: 'navbar', x: 12, y: 44, w: 276, text: 'Accueil' },
+      { type: 'wire', kind: 'button', x: 80, y: 500, text: 'Valider' },
+      { type: 'wire', kind: 'table', x: 12, y: 120, w: 276, text: 'Nom | Rôle\nMarie | Dev' },
+      { ref: 'demo', type: 'html', x: 400, y: 0, html: page },
+    ],
+  });
+  assert.ok(!drawn.error, drawn.text);
+  const demo = drawn.text.match(/demo=\[(\w+)\]/)[1];
+  const canvas = (await call('get_canvas')).text;
+  assert.match(canvas, /wire phone \(0,0 300×600\)$/m, 'kinds get their default size');
+  assert.match(canvas, /wire navbar \(12,44 276×56\): "Accueil"/);
+  assert.match(canvas, /wire table \(12,120 276×150\): "Nom \| Rôle\\nMarie \| Dev"/);
+  assert.match(canvas, new RegExp(`\\[${demo}\\] html \\(400,0 360×240\\) ${page.length} characters`));
+  assert.equal((await call('get_canvas', { shape: demo })).text, page, 'one html shape reads in full');
+  const rows = await snapshot(id);
+  assert.deepEqual(Object.values(rows).filter((r) => r.type === 'wire').map((r) => r.kind).sort(), ['button', 'navbar', 'phone', 'table']);
+
+  assert.ok(!(await call('draw', { update: [{ shape: demo, html: '<p>v2</p>' }] })).error);
+  assert.equal((await snapshot(id))['shape:' + demo].html, '<p>v2</p>');
+
+  // Refused: an unknown kind, a missing or oversized page, html on another shape.
+  const big = 'x'.repeat(MAX_HTML + 1);
+  assert.match((await call('draw', { add: [{ type: 'wire', kind: 'slider' }] })).text, /wire needs a kind/);
+  assert.match((await call('draw', { add: [{ type: 'html' }] })).text, /html needs its page/);
+  assert.match((await call('draw', { add: [{ type: 'html', html: big }] })).text, /at most 40000/);
+  assert.match((await call('draw', { update: [{ shape: demo, html: big }] })).text, /at most 40000/);
+  const box = (await call('draw', { add: [{ ref: 'r', type: 'rect' }] })).text.match(/r=\[(\w+)\]/)[1];
+  assert.match((await call('draw', { update: [{ shape: box, html: '<p>' }] })).text, /not an html shape/);
+  assert.ok((await call('draw', { add: [{ type: 'html', html: 'x'.repeat(MAX_HTML) }] })).error === false, 'the cap itself is accepted');
+
+  // The new shapes are rows like any other: in the backup, and in the vault's copies.
+  const backup = await (await api(`${id}/backup`)).json();
+  assert.equal(backup.rows['shape:' + demo].html, '<p>v2</p>');
+  await hourly(Date.UTC(2031, 0, 1, 10));
+  assert.equal((await copies(id)).copies.length, 1);
 });
