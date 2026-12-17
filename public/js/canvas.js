@@ -199,21 +199,23 @@ export function Canvas() {
   // ── Pointer ──
   const down = (e) => {
     if (editing && byId.get(editing)?.type === 'html') setEditing(null); // a click outside the page in use
-    else if (editing || e.button === 2) return;
+    else if (editing) return;
     try {
       root.current.setPointerCapture(e.pointerId);
     } catch {} // e.g. a pointer that is already gone
     const p = toWorld(e);
     const hit = e.target.closest?.('[data-id]')?.dataset.id;
     const start = { sx: e.clientX, sy: e.clientY, p };
-    if (S.readOnly) return setGesture({ kind: 'pan', cam0: cam, ...start }); // the client view only looks around
+    // Right or middle button: move the view, whatever the tool and whatever is under the pointer.
+    if (S.readOnly || e.button === 1 || e.button === 2) return setGesture({ kind: 'pan', cam0: cam, ...start });
     if (e.target.closest?.('[data-handle]')) {
       const s = byId.get([...selected][0]);
       return setGesture({ kind: 'resize', id: s.id, w: s.w, h: s.h, w0: s.w, h0: s.h, ratio: s.type === 'image' ? s.w / s.h : 0, ...start });
     }
-    if (e.button === 1 || (tool === 'select' && !hit)) {
-      if (tool === 'select' && !e.shiftKey) setSelected(new Set());
-      return setGesture({ kind: 'pan', cam0: cam, ...start });
+    if (tool === 'select' && !hit) {
+      // A finger on empty space moves the view (phones have no right button); the mouse draws a selection box.
+      if (e.pointerType === 'touch') return setGesture({ kind: 'pan', cam0: cam, ...start });
+      return setGesture({ kind: 'box', p2: p, add: e.shiftKey ? selected : new Set(), ...start });
     }
     if (tool === 'select') {
       const next = new Set(e.shiftKey || selected.has(hit) ? selected : []);
@@ -234,6 +236,7 @@ export function Canvas() {
     const p = toWorld(e);
     if (gs.kind === 'pan') setCam({ ...gs.cam0, x: gs.cam0.x + e.clientX - gs.sx, y: gs.cam0.y + e.clientY - gs.sy });
     else if (gs.kind === 'move') setGesture({ ...gs, dx: p[0] - gs.p[0], dy: p[1] - gs.p[1] });
+    else if (gs.kind === 'box') setGesture({ ...gs, p2: p });
     else if (gs.kind === 'resize') {
       const w = Math.max(20, gs.w0 + p[0] - gs.p[0]);
       setGesture({ ...gs, w, h: gs.ratio ? w / gs.ratio : Math.max(20, gs.h0 + p[1] - gs.p[1]) });
@@ -251,6 +254,16 @@ export function Canvas() {
     const gs = g.current;
     setGesture(null);
     if (!gs) return;
+    if (gs.kind === 'box') {
+      // Everything the box touches; a plain click (no box) just clears the selection.
+      const [x0, x1] = [Math.min(gs.p[0], gs.p2[0]), Math.max(gs.p[0], gs.p2[0])];
+      const [y0, y1] = [Math.min(gs.p[1], gs.p2[1]), Math.max(gs.p[1], gs.p2[1])];
+      const inside = S.board.shapes.filter((s) => {
+        const b = bounds(s, byId);
+        return b.x <= x1 && b.x + b.w >= x0 && b.y <= y1 && b.y + b.h >= y0;
+      });
+      return setSelected(new Set([...gs.add, ...(x1 - x0 > 0 || y1 - y0 > 0 ? inside.map((s) => s.id) : [])]));
+    }
     if (gs.kind === 'move' && (gs.dx || gs.dy)) {
       change(
         [...selected]
@@ -362,6 +375,7 @@ export function Canvas() {
     onPointerMove=${move}
     onPointerUp=${up}
     onPointerCancel=${() => setGesture(null)}
+    onContextMenu=${(e) => e.preventDefault()}
     onDblClick=${(e) => {
       // What is under the pointer: the event itself goes to the root, which captured the pointer on press.
       const id = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-id]')?.dataset.id;
@@ -393,6 +407,8 @@ export function Canvas() {
           const pad = 6 / cam.z;
           return html`<rect key=${'sel' + s.id} class="sel" x=${b.x - pad} y=${b.y - pad} width=${b.w + 2 * pad} height=${b.h + 2 * pad} rx=${4 / cam.z} style=${`stroke-width:${1.5 / cam.z}`} />`;
         })}
+        ${gesture?.kind === 'box' &&
+        html`<rect class="sel-box" x=${Math.min(gesture.p[0], gesture.p2[0])} y=${Math.min(gesture.p[1], gesture.p2[1])} width=${Math.abs(gesture.p2[0] - gesture.p[0])} height=${Math.abs(gesture.p2[1] - gesture.p[1])} style=${`stroke-width:${1 / cam.z}`} />`}
         ${one && BOX.has(one.type) && !editing &&
         html`<rect data-handle class="handle" x=${one.x + one.w + 6 / cam.z - 5 / cam.z} y=${one.y + one.h + 6 / cam.z - 5 / cam.z} width=${10 / cam.z} height=${10 / cam.z} rx=${2 / cam.z} style=${`stroke-width:${1.5 / cam.z}`} />`}
       </g>

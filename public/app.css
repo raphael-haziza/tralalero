@@ -1006,6 +1006,7 @@ details.field[open] summary .i { rotate: 90deg; }
 }
 .canvas:not(.tool-select) { cursor: crosshair; }
 .canvas.panning { cursor: grabbing; }
+.canvas .sel-box { fill: color-mix(in srgb, var(--accent) 10%, transparent); stroke: var(--accent); pointer-events: none; }
 .canvas-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .canvas .sh { stroke-width: 2; }
 .canvas .ink { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
