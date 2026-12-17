@@ -12,5 +12,9 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board"] }],
   // A board code is its only password, so one address may only try so many a minute (see src/worker.js).
   // Approximate and counted per Cloudflare location. 120 leaves room for a classroom behind one address.
-  "ratelimits": [{ "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }]
+  // The AI endpoint (/mcp) counts separately, at 600: a class of busy assistants behind one address.
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
+    { "name": "LIMITER_MCP", "namespace_id": "1002", "simple": { "limit": 600, "period": 60 } }
+  ]
 }

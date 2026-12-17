@@ -103,8 +103,10 @@ export default {
     // shows many and an unknown board answers them like an unknown image. Cloudflare always sends
     // the visitor's address; 127.0.0.1 is a local run (npm run dev, the tests).
     const ip = request.headers.get('CF-Connecting-IP');
+    // AI assistants make many small calls, and a classroom's AIs share one address: their endpoint has its own, higher limit.
     const image = request.method === 'GET' && /^\/api\/boards\/\w+\/img\/[^/]+$/.test(pathname);
-    if (ip && ip !== '127.0.0.1' && !image && !(await env.LIMITER.limit({ key: ip })).success) {
+    const limiter = /\/mcp$/.test(pathname) ? env.LIMITER_MCP : env.LIMITER;
+    if (ip && ip !== '127.0.0.1' && !image && !(await limiter.limit({ key: ip })).success) {
       return Response.json({ error: 'too many requests' }, { status: 429, headers: { 'Retry-After': '60' } });
     }
     return env.BOARD.get(env.BOARD.idFromName(match[1])).fetch(request);
