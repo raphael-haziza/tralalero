@@ -149,7 +149,7 @@ export function boardStats(board, now = Date.now()) {
 
 /** A duration in words: « 45 min », « 5 h », « 2 j 4 h ». */
 export function fmtDuration(ms) {
-  if (ms == null) return '—';
+  if (ms == null) return '-';
   if (ms < HOUR) return `${Math.max(1, Math.round(ms / 6e4))} min`;
   if (ms < DAY) return `${Math.round(ms / HOUR)} h`;
   const hours = Math.round(ms / HOUR);

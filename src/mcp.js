@@ -625,7 +625,7 @@ function run(board, name, args, me, ai) {
       const xs = shapes.flatMap((s) => [s.x, s.x + (s.w || 0)]);
       const ys = shapes.flatMap((s) => [s.y, s.y + (s.h || 0)]);
       const n = (v) => Math.round(v);
-      const lines = [`Whiteboard: ${shapes.length} shapes within (${n(Math.min(...xs))},${n(Math.min(...ys))})–(${n(Math.max(...xs))},${n(Math.max(...ys))}), bottom to top. y grows downwards.`];
+      const lines = [`Whiteboard: ${shapes.length} shapes within (${n(Math.min(...xs))},${n(Math.min(...ys))}) to (${n(Math.max(...xs))},${n(Math.max(...ys))}), bottom to top. y grows downwards.`];
       for (const s of shapes) {
         const box = `(${n(s.x)},${n(s.y)} ${n(s.w)}×${n(s.h)})`;
         const said = s.text ? `: ${JSON.stringify(s.text)}` : '';

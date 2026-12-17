@@ -57,3 +57,5 @@ Live boards are in daily use: every change must keep existing boards working.
 - **No new dependency or build step** unless the owner asks. Vendored libraries are committed in `public/vendor/`.
 - Match the existing look (`public/app.css` tokens, glass over wallpaper, both themes) and keep UI text short French.
 - Add or update a test for any logic change; keep existing tests passing unchanged.
+- **No em dash (—) or en dash (–), anywhere**: UI text, comments, docs, commit messages, chat and anything an AI writes
+  on a board. They read as AI-written. Use a colon, a comma, parentheses, a full stop or a plain hyphen instead.

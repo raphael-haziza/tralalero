@@ -19,7 +19,7 @@ const WIRES = {
   input: ['Champ de texte', 'Votre e-mail'],
   navbar: ['Barre de navigation', 'Mon site'],
   card: ['Carte', 'Titre\nUn court texte.'],
-  table: ['Tableau', 'Nom | Date | Statut\n— | — | —\n— | — | —'],
+  table: ['Tableau', 'Nom | Date | Statut\n- | - | -\n- | - | -'],
   image: ['Image', null],
   phone: ['Téléphone', null],
   desktop: ['Écran d’ordinateur', null],

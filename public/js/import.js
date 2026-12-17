@@ -303,14 +303,14 @@ export function aiPrompt(board) {
     lines.push(
       '---',
       '',
-      '**Current board state** — use these exact names when assigning lists, labels, and members so existing ones are reused instead of duplicated.',
+      '**Current board state**: use these exact names when assigning lists, labels, and members so existing ones are reused instead of duplicated.',
       '',
       'Lists (with existing cards):',
     );
     for (const list of board.lists) {
       const preview = list.cards.slice(0, 5).map((card) => `"${card.title}"`).join(', ');
       const more = list.cards.length > 5 ? ` (+${list.cards.length - 5} more)` : '';
-      lines.push(`- "${list.title}"` + (list.cards.length ? ` — ${list.cards.length} card(s): ${preview}${more}` : ' (empty)'));
+      lines.push(`- "${list.title}"` + (list.cards.length ? `: ${list.cards.length} card(s): ${preview}${more}` : ' (empty)'));
     }
     if (board.labels.length) lines.push('', `Existing labels: ${board.labels.map((l) => `"${l.name}"`).join(', ')}`);
     if (board.members.length) lines.push(`Existing members: ${board.members.map((m) => `"${m.name}"`).join(', ')}`);
@@ -319,7 +319,7 @@ export function aiPrompt(board) {
 
   return `You are a Kanban board assistant. Your task is to convert a work distribution or task list into a JSON format ready to import into a Kanban board.
 
-Work in two phases — do NOT skip Phase 1. Respond in the same language as the user's input.
+Work in two phases, and do NOT skip Phase 1. Respond in the same language as the user's input.
 
 ---
 
@@ -341,7 +341,7 @@ Only ask about what is genuinely missing or ambiguous. Do not ask unnecessary qu
 
 ## Phase 2 · Generate JSON
 
-Once you have all answers, output ONLY the raw JSON — no explanation, no markdown code fences, no surrounding text whatsoever. The user will paste it directly into an import field.
+Once you have all answers, output ONLY the raw JSON: no explanation, no markdown code fences, no surrounding text whatsoever. The user will paste it directly into an import field.
 
 Supported fields per card:
 - content          → card title (required)

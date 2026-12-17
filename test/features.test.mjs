@@ -111,7 +111,7 @@ test('stats: a board with no history, and one whose done cards lost their moves'
 });
 
 test('fmtDuration', () => {
-  assert.equal(fmtDuration(null), '—');
+  assert.equal(fmtDuration(null), '-');
   assert.equal(fmtDuration(20 * 6e4), '20 min');
   assert.equal(fmtDuration(5 * H), '5 h');
   assert.equal(fmtDuration(52 * H), '2 j 4 h');
