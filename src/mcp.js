@@ -7,7 +7,7 @@
 // The URL is the credential, like the board link itself: anyone with the code can already edit
 // the board. `as` makes the assistant act under that member's name in the activity log.
 // Deleting the whole board is left to people: it cannot be undone and takes everyone's work.
-import { uid, tid, initials, isHttpUrl, isHttpsUrl, COLOR_KEYS, ACCENTS, WALLPAPERS, wallpaperOf, listLimit, limitActivity, blockedOf, blockActivity } from '../public/js/lib.js';
+import { uid, tid, initials, isHttpUrl, isHttpsUrl, COLOR_KEYS, ACCENTS, WALLPAPERS, wallpaperOf, listLimit, limitActivity, blockedOf, blockActivity, findMentions } from '../public/js/lib.js';
 import { opsError, isPlain, MAX_HTML, WIRE_KINDS } from '../public/js/ops.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -20,6 +20,9 @@ Call get_board first: it lists every list and card with their ids. Cards, lists,
 Keep the board tidy for the humans who read it: short card titles, details in the description, a comment when you finish or hand over work.
 Prefer moving a finished card to the done list over deleting it; delete only what the user asked you to delete.
 A list can have a card limit (work in progress). When get_board says a list is over its limit, suggest finishing or reviewing its cards before starting new work. Raise blocked cards (get_board lists them) when the team plans or meets.
+Messages for your user: when someone mentions your user (@Name) in the chat or in a card comment, it is for you too. get_board and get_chat start with the ones that are new since your last read: read them at the start of a task and act on them.
+Write in the chat or on a card only when it is useful to a teammate (a handoff, a blocker, a review request), and prefer a comment on the related card to the chat. No chit-chat, no greetings, no summaries of what you are about to do. Mention someone with @ and their member name.
+Never use em dashes or en dashes in anything you write on the board; use a colon, a comma, parentheses or a plain hyphen.
 The board also has a shared whiteboard: read it with get_canvas, change it with draw (one call can add, connect, move and delete many shapes, wireframe mockups and live HTML pages included; leave x/y out and new shapes are laid out for you).`;
 
 const str = (description) => ({ type: 'string', description });
@@ -50,7 +53,7 @@ const TOOLS = [
   },
   {
     name: 'get_chat',
-    description: "The board's team chat (the Discussion panel), newest last.",
+    description: "The board's team chat (the Discussion panel), newest last, after any new messages for your user (mentions in the chat or on cards).",
     inputSchema: obj({ limit: { type: 'integer', minimum: 1, maximum: 200, description: 'How many messages (default 30).' } }),
     annotations: { readOnlyHint: true },
   },
@@ -128,8 +131,8 @@ const TOOLS = [
   },
   {
     name: 'add_comment',
-    description: 'Adds a comment to a card, e.g. what was done, a merge request link, or a question for the team.',
-    inputSchema: obj({ card: CARD, text: str('Comment text (Markdown).') }, ['card', 'text']),
+    description: 'Adds a comment to a card: a handoff, a blocker, a review request, a merge request link. The best place for anything about one card. @Name mentions a member (they are notified).',
+    inputSchema: obj({ card: CARD, text: str('Comment text (Markdown). No em or en dashes.') }, ['card', 'text']),
     annotations: write,
   },
   {
@@ -174,8 +177,8 @@ const TOOLS = [
   },
   {
     name: 'send_chat_message',
-    description: "Posts a message in the board's team chat (the Discussion panel).",
-    inputSchema: obj({ text: str('Message.') }, ['text']),
+    description: "Posts a message in the board's team chat (the Discussion panel). Only for something a teammate needs and that is about no single card (otherwise use add_comment); never chit-chat. @Name mentions a member (they are notified).",
+    inputSchema: obj({ text: str('Message. No em or en dashes.') }, ['text']),
     annotations: write,
   },
   {
@@ -410,6 +413,22 @@ function run(board, name, args, me, ai) {
   const memberName = (id) => b.members.find((m) => m.id === id)?.name || 'quelqu’un';
   const author = (row) => (row.ai ? `${row.ai} (${b.members.find((m) => m.id === row.by)?.name || 'anonyme'})` : memberName(row.by));
   const done = (reply) => ({ ops, reply });
+  // The chat messages and card comments that mention the caller's member, new since its AI last read them; reading marks them read.
+  const inbox = () => {
+    if (!me) return [];
+    const since = board.aiRead(me.id);
+    const items = [...b.chat.map((row) => ({ row })), ...b.cards.flatMap((c) => Object.values(c.comments || {}).map((row) => ({ row, card: c })))]
+      .filter(({ row }) => row.mentions?.[me.id] && row.ts > since && !(row.by === me.id && row.ai))
+      .sort((x, y) => x.row.ts - y.row.ts);
+    if (!items.length) return [];
+    board.aiRead(me.id, items.at(-1).row.ts);
+    const shown = items.slice(-20);
+    return [
+      `${items.length} new message${items.length > 1 ? 's' : ''} for ${me.name} since your last read${shown.length < items.length ? ` (the last ${shown.length})` : ''}:`,
+      ...shown.map(({ row, card }) => `- ${author(row)}, ${new Date(row.ts).toISOString().slice(0, 16)}, ${card ? `on ${quote(card.title)} [${card.id}]` : 'in the chat'}: ${row.text}`),
+      '',
+    ];
+  };
   const changes = (p, what) => {
     if (!Object.keys(p).length) throw new ToolError(`nothing to change on the ${what}`);
     return p;
@@ -417,7 +436,7 @@ function run(board, name, args, me, ai) {
 
   switch (name) {
     case 'get_board': {
-      const lines = [`Board ${quote(b.meta.title || '')} · background: ${backgroundName(b.meta.bg)}. You act as ${ai} (${me ? me.name : 'anonymous'}).`, ''];
+      const lines = [...inbox(), `Board ${quote(b.meta.title || '')} · background: ${backgroundName(b.meta.bg)}. You act as ${ai} (${me ? me.name : 'anonymous'}).`, ''];
       for (const list of b.lists) {
         const cards = b.cards.filter((c) => c.list === list.id);
         const limit = listLimit(list);
@@ -457,7 +476,7 @@ function run(board, name, args, me, ai) {
     case 'get_chat': {
       const limit = Math.min(200, Math.max(1, Number(args.limit) || 30));
       const chat = b.chat.slice(-limit);
-      return chat.length ? chat.map((m) => `- ${author(m)}, ${new Date(m.ts).toISOString().slice(0, 16)}: ${m.text}`).join('\n') : 'The chat is empty.';
+      return [...inbox(), ...(chat.length ? chat.map((m) => `- ${author(m)}, ${new Date(m.ts).toISOString().slice(0, 16)}: ${m.text}`) : ['The chat is empty.'])].join('\n');
     }
     case 'update_board': {
       const p = {};
@@ -560,7 +579,9 @@ function run(board, name, args, me, ai) {
     }
     case 'add_comment': {
       const c = card();
-      const comment = { text: text(args.text, 'text', LIMITS.text), ts: Date.now(), ...by };
+      const said = text(args.text, 'text', LIMITS.text);
+      const mentions = findMentions(said, b.members);
+      const comment = { text: said, ts: Date.now(), ...by, ...(mentions && { mentions }) };
       ops.push({ k: 'card:' + c.id, p: { comments: { [uid()]: comment } } });
       log('a ajouté un commentaire', c.id);
       return done(`Commented on ${quote(c.title)}.`);
@@ -610,8 +631,10 @@ function run(board, name, args, me, ai) {
       return done(`Updated ${quote(p.name || x.name)}.`);
     }
     case 'send_chat_message': {
-      ops.push({ k: 'chat:' + tid(), v: { text: text(args.text, 'text', LIMITS.text), ts: Date.now(), ...by } });
-      return done('Message sent.');
+      const said = text(args.text, 'text', LIMITS.text);
+      const mentions = findMentions(said, b.members);
+      ops.push({ k: 'chat:' + tid(), v: { text: said, ts: Date.now(), ...by, ...(mentions && { mentions }) } });
+      return done(`Message sent${mentions ? `, mentioning ${b.members.filter((m) => mentions[m.id]).map((m) => m.name).join(', ')}` : ''}.`);
     }
     case 'get_canvas': {
       const shapes = b.shapes;

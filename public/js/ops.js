@@ -8,13 +8,14 @@
 //                 moves:    { [id]: { to, ts } }   every list change, kept on the card (the Bilan reads it)
 //                 labels/members: { [id]: true }
 //                 checks:   { [id]: { text, done, pos } }
-//                 comments: { [id]: { text, by, ai?, ts } }   ai: the assistant that wrote it (« Claude »)
+//                 comments: { [id]: { text, by, ai?, mentions?, ts } }   ai: the assistant that wrote it (« Claude »)
+//                           mentions: { [memberId]: true }, the members named « @Prénom » in text (and so their AIs)
 //                 cover:    { color } | { img } | { url }
 //                 mr:       the http(s) address of its merge request
 //                 blocked:  { reason, since }   « Bloqué »: why (may be "") and since when (ms); absent = not blocked
 //   label:ID    { name, color, pos }
 //   member:ID   { name, initials, color, pos }
-//   chat:ID     { text, by, ai?, client, ts }  ID sorts by creation time
+//   chat:ID     { text, by, ai?, client, ts, mentions? }  ID sorts by creation time; mentions as on comments
 //   act:ID      { text, by, ai?, ts, card?, to?, cards? }  ID sorts by creation time
 //                 moves: to = the target list id; cards = the ids when several cards moved at once.
 //                 Older moves have neither (see stats.js)

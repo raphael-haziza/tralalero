@@ -415,6 +415,16 @@ export class Board extends DurableObject {
     return json({ error: 'bad request' }, 400);
   }
 
+  /**
+   * Where member `id`'s AI stopped reading the messages that mention it (ms; see inbox() in mcp.js),
+   * or with `ts` moves that mark forward. Not a board row: never synced, never in backups.
+   */
+  aiRead(id, ts) {
+    this.sql.exec('CREATE TABLE IF NOT EXISTS ai_read (member TEXT PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID');
+    if (ts === undefined) return this.sql.exec('SELECT ts FROM ai_read WHERE member = ?', id).toArray()[0]?.ts ?? 0;
+    this.sql.exec('INSERT INTO ai_read VALUES (?, ?) ON CONFLICT (member) DO UPDATE SET ts = max(ts, excluded.ts)', id, ts);
+  }
+
   /** The member named by ?as=, if it exists. */
   member(request) {
     const as = new URL(request.url).searchParams.get('as');

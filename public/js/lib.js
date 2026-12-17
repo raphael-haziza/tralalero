@@ -123,3 +123,76 @@ export const blockedOf = (card) => (card?.blocked && typeof card.blocked === 'ob
 
 /** The activity entry for blocking or unblocking a card, the same from the app and from assistants. */
 export const blockActivity = (title, blocked) => (blocked ? `a marqué « ${title} » comme bloquée` : `a débloqué « ${title} »`);
+
+// ─── Mentions ────────────────────────────────────────────────────────────────
+// « @Inès » in a chat message or a comment. The text keeps the name as typed; the row also gets
+// mentions: { [memberId]: true }, which is what counts (a member's mention is also for their AI).
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Where members are mentioned in `text`: [{ start, end, member }], in order. Longer names win ("@Marie Curie" over "@Marie"). */
+export function mentionSpans(text, members) {
+  const spans = [];
+  const taken = (i, j) => spans.some((s) => i < s.end && j > s.start);
+  for (const member of [...members].filter((m) => m?.name).sort((a, b) => b.name.length - a.name.length)) {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}_])@${escapeRe(member.name)}(?![\\p{L}\\p{N}_])`, 'giu');
+    for (const m of String(text).matchAll(re)) {
+      if (!taken(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, member });
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
+
+/** The `mentions` field for a new message or comment, or undefined when it names nobody. */
+export function findMentions(text, members) {
+  const ids = Object.fromEntries(mentionSpans(text, members).map((s) => [s.member.id, true]));
+  return Object.keys(ids).length ? ids : undefined;
+}
+
+/** `text` cut into strings and { member } parts, for the members the row really mentions. */
+export function mentionParts(text, mentions, members) {
+  const spans = mentionSpans(text, members.filter((m) => mentions?.[m.id]));
+  const parts = [];
+  let at = 0;
+  for (const s of spans) {
+    if (s.start > at) parts.push(text.slice(at, s.start));
+    parts.push({ member: s.member, text: text.slice(s.start, s.end) });
+    at = s.end;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return parts;
+}
+
+/** Unread chat for this device: messages after `readId` not sent from here, and how many of them mention `me`. */
+export function unreadChat(chat, readId, me, client) {
+  const fresh = chat.filter((m) => m.id > readId && m.client !== client);
+  return { count: fresh.length, mentions: me ? fresh.filter((m) => m.mentions?.[me]).length : 0 };
+}
+
+/** The members whose names start with what follows the « @ » just before the caret, or null when no « @ » is being typed. */
+export function mentionQuery(before, members) {
+  const m = /(?:^|[\s(])@([^\s@][^@\n]{0,30})?$/u.exec(before);
+  if (!m) return null;
+  const query = (m[1] || '').toLocaleLowerCase('fr');
+  const found = members.filter((member) => member.name.toLocaleLowerCase('fr').startsWith(query) || member.name.toLocaleLowerCase('fr').split(/\s+/).some((w) => w.startsWith(query)));
+  return found.length ? { at: before.length - query.length - 1, members: found.slice(0, 6) } : null;
+}
+
+/**
+ * The messages a batch from someone else brings: new chat rows (not from this device) and new
+ * comments (not mine), as [{ row, card? }]: `card` is the card id of a comment.
+ */
+export function incomingMessages(ops, me, client) {
+  const out = [];
+  for (const op of ops) {
+    if (op.d) continue;
+    if (op.k.startsWith('chat:') && op.v && op.v.client !== client) out.push({ row: op.v });
+    const comments = op.k.startsWith('card:') && (op.v || op.p)?.comments;
+    if (!isPlainObject(comments)) continue;
+    for (const comment of Object.values(comments)) {
+      if (isPlainObject(comment) && typeof comment.text === 'string' && (!me || comment.by !== me || comment.ai)) out.push({ row: comment, card: op.k.slice(5) });
+    }
+  }
+  return out;
+}
+const isPlainObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);

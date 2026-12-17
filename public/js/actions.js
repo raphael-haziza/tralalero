@@ -1,7 +1,7 @@
 // Everything a person can do to a board. Each action turns into a batch of ops
 // (see ops.js) that is applied locally at once and synced by the store.
 import { S, commit, toast, setMe, clientId, closeDialog } from './store.js';
-import { uid, tid, initials, between, isDoneTitle, boardCode, limitActivity, blockedOf, blockActivity, COLOR_KEYS } from './lib.js';
+import { uid, tid, initials, between, isDoneTitle, boardCode, limitActivity, blockedOf, blockActivity, findMentions, COLOR_KEYS } from './lib.js';
 import { describePlan } from './import.js';
 
 /** The current person's member id, or null when anonymous (or when their profile was deleted). */
@@ -200,7 +200,8 @@ export const setCheck = (card, id, patch, activity) => patchCard(card, { checks:
 
 export function addComment(card, text) {
   const by = myId();
-  patchCard(card, { comments: { [uid()]: { text, ts: Date.now(), ...(by && { by }) } } }, 'a ajouté un commentaire');
+  const mentions = findMentions(text, S.board.members);
+  patchCard(card, { comments: { [uid()]: { text, ts: Date.now(), ...(by && { by }), ...(mentions && { mentions }) } } }, 'a ajouté un commentaire');
 }
 
 export function removeComment(card, id) {
@@ -271,7 +272,8 @@ export function deleteEntity(kind, entity) {
 
 export function sendChat(text) {
   const by = myId();
-  commit([{ k: 'chat:' + tid(), v: { text, ts: Date.now(), client: clientId, ...(by && { by }) } }]);
+  const mentions = findMentions(text, S.board.members);
+  commit([{ k: 'chat:' + tid(), v: { text, ts: Date.now(), client: clientId, ...(by && { by }), ...(mentions && { mentions }) } }]);
 }
 
 // ─── Import ──────────────────────────────────────────────────────────────────

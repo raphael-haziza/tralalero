@@ -1,7 +1,7 @@
 // Entry point: routing (#CODE in the address is the board, #v/<token> its client view), the app shell, motion, global shortcuts.
 import { html, render } from '../vendor/ui.js';
-import { S, subscribe, set, openBoard, closeBoard, closePanel, filtering, motion } from './store.js';
-import { BOARD_CODE } from './lib.js';
+import { S, subscribe, set, openBoard, closeBoard, closePanel, filtering, motion, clientId } from './store.js';
+import { BOARD_CODE, unreadChat } from './lib.js';
 import { Header, FilterBar, Board, BulkBar, SidePanel, goTo } from './board.js';
 import { Canvas } from './canvas.js';
 import { CardDialog } from './card.js';
@@ -49,7 +49,8 @@ function placement() {
 }
 
 function paint() {
-  document.title = S.board ? `${S.board.title || 'Sans titre'} · Tralalero` : 'Tralalero';
+  const unread = S.board && !S.readOnly ? unreadChat(S.board.chat, S.chatRead, S.me, clientId).count : 0;
+  document.title = S.board ? `${unread ? `(${unread}) ` : ''}${S.board.title || 'Sans titre'} · Tralalero` : 'Tralalero';
   const root = document.getElementById('app');
   const next = placement();
   const { skip, glide } = motion;

@@ -2,7 +2,7 @@
 import { html, useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from '../vendor/ui.js';
 import { S, openDialog, closeDialog, openMenu, closeMenu, toast } from './store.js';
 import * as act from './actions.js';
-import { Icon, Avatar, Editable, Dialog, MenuItem, autosize } from './ui.js';
+import { Icon, Avatar, Editable, Dialog, MenuItem, autosize, useMentions, Rich } from './ui.js';
 import { Cover, coverUrl, Faces, othersHere } from './board.js';
 import { cls, ACCENTS, accentLabel, isHttpUrl, isHttpsUrl, isDoneTitle, fmtDateTime, toLocalInput, byPos, authorName, mrNumber, blockedOf } from './lib.js';
 
@@ -157,6 +157,7 @@ function Checklist({ card }) {
 
 function Comments({ card }) {
   const { memberById } = S.board;
+  const mention = useMentions();
   const comments = Object.entries(card.comments || {})
     .map(([id, comment]) => ({ id, ...comment }))
     .sort((a, b) => b.ts - a.ts);
@@ -173,17 +174,19 @@ function Comments({ card }) {
   if (S.readOnly && !comments.length) return null;
   return html`<section class="field">
     ${!S.readOnly &&
-    html`<form class="row top" onSubmit=${send}>
+    html`<form class="row top mentionable" onSubmit=${send}>
       <${Avatar} member=${memberById.get(S.me)} />
+      ${mention.list}
       <textarea
+        ...${mention.field}
         name="text"
         class="input"
         rows="1"
         maxlength="4000"
-        placeholder="Commenter…"
+        placeholder="Commenter… (@ pour mentionner)"
         aria-label="Nouveau commentaire"
         onInput=${(e) => autosize(e.target)}
-        onKeyDown=${(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), e.target.form.requestSubmit())}
+        onKeyDown=${(e) => !mention.keyDown(e) && e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), e.target.form.requestSubmit())}
       />
       <button type="submit" class="btn primary square" aria-label="Envoyer le commentaire"><${Icon} name="paper-plane-right" /></button>
     </form>`}
@@ -200,7 +203,7 @@ function Comments({ card }) {
                 <${Icon} name="trash" />
               </button>`}
             </div>
-            <p>${comment.text}</p>
+            <p><${Rich} text=${comment.text} mentions=${comment.mentions} /></p>
           </div>
         </li>`;
       })}

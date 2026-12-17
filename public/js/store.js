@@ -2,7 +2,7 @@
 // Everything the UI shows comes from `S`; anything that changes it ends in notify().
 import { createReplica } from './replica.js';
 import { toBatches } from './ops.js';
-import { uid, byPos, wallpaperOf } from './lib.js';
+import { uid, byPos, wallpaperOf, incomingMessages, authorName } from './lib.js';
 
 // ─── Per-device storage ──────────────────────────────────────────────────────
 
@@ -152,7 +152,9 @@ export function toggleCollapsed(listId) {
   set({ collapsed });
 }
 
+/** Marks the chat read on this device, but only while someone can see it. */
 export function markChatRead() {
+  if (document.hidden) return;
   const last = S.board?.chat.at(-1)?.id || '';
   if (last === S.chatRead) return;
   local.set('chatRead:' + S.boardId, last);
@@ -377,7 +379,7 @@ function receive(msg) {
   } else if (msg.t === 'ops' || msg.t === 'err') {
     const mine = replica.receive(msg);
     if (msg.t === 'err' && mine) toast("Une modification n'a pas pu être enregistrée.", { kind: 'error' });
-    if (msg.t === 'ops' && !mine) markLive(msg.ops);
+    if (msg.t === 'ops' && !mine) markLive(msg.ops), setTimeout(() => alertFor(msg.ops)); // once derive() has run
   } else if (msg.t === 'missing' && S.readOnly) {
     return leaveBoard('Ce lien de vue client n’est plus actif.');
   } else if (msg.t === 'missing') {
@@ -388,6 +390,46 @@ function receive(msg) {
     return leaveBoard('Ce tableau a été supprimé.');
   }
   derive();
+}
+
+// ─── Notifications ───────────────────────────────────────────────────────────
+// Per device: off by default, '' | 'mentions' | 'all'. System notifications only while the tab is
+// hidden; they are made by this browser from what it already received, so nothing leaves it.
+
+export const notifyMode = () => (typeof Notification !== 'undefined' && Notification.permission === 'granted' ? local.get('notify', '') : '');
+
+/** Turns notifications on (asking the browser, so only from a click) or off. */
+export async function setNotify(mode) {
+  if (mode && Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') {
+    return toast('Notifications refusées par le navigateur.', { kind: 'error' });
+  }
+  local.set('notify', mode);
+  notify();
+}
+
+/** Opens what a message is about: the chat, or the card it was written on. */
+const openMessage = (card) => (card ? S.board?.cards.has(card) && openDialog('card', { id: card }) : set({ panel: 'chat', panelClosing: false }));
+
+function alertFor(ops) {
+  if (!S.board || S.readOnly) return;
+  const mode = notifyMode();
+  for (const { row, card } of incomingMessages(ops, S.me, clientId)) {
+    const forMe = Boolean(S.me && row.mentions?.[S.me]);
+    const who = authorName(row, S.board.memberById.get(row.by));
+    const where = card && S.board.cards.get(card)?.title;
+    if (!document.hidden) {
+      // The chat badge already shows the rest; a mention on a card would go unseen.
+      if (forMe && card) toast(`${who} vous a mentionné sur « ${where} »`, { action: { label: 'Ouvrir', run: () => openMessage(card) } });
+      continue;
+    }
+    if (!(forMe || (mode === 'all' && !card)) || !mode) continue;
+    const note = new Notification(card ? `${who} sur « ${where} »` : `${who} · ${S.board.title || 'Tralalero'}`, {
+      body: row.text.slice(0, 200),
+      tag: 'tralalero:' + S.boardId + (card ? ':' + card : ':chat'),
+      icon: '/icon-192.png',
+    });
+    note.onclick = () => (focus(), note.close(), openMessage(card));
+  }
 }
 
 /** Highlights the cards in someone else's batch until the CSS animation has played out. */
@@ -424,7 +466,7 @@ function wake() {
 
 setInterval(probe, 25000);
 addEventListener('online', wake);
-document.addEventListener('visibilitychange', () => document.hidden || wake());
+document.addEventListener('visibilitychange', () => document.hidden || (wake(), S.panel === 'chat' && markChatRead()));
 addEventListener('beforeunload', (event) => {
   if (S.pending) event.preventDefault(); // unsent changes would be lost
 });

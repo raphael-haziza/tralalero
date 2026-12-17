@@ -2,11 +2,11 @@
 import { html, useState, useEffect, useLayoutEffect, useRef } from '../vendor/ui.js';
 import Sortable from '../vendor/sortable.js';
 import {
-  S, set, apiBase, openDialog, openMenu, closeMenu, pauseRender, toggleCollapsed, cardMatches, filtering, markChatRead, clientId, closePanel, motion,
+  S, set, apiBase, notifyMode, setNotify, openDialog, openMenu, closeMenu, pauseRender, toggleCollapsed, cardMatches, filtering, markChatRead, clientId, closePanel, motion,
 } from './store.js';
 import * as act from './actions.js';
-import { Icon, Avatar, Editable, MenuItem, autosize } from './ui.js';
-import { cls, ACCENTS, accentLabel, isHex, isHttpsUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName, mrNumber, listLimit, blockedOf } from './lib.js';
+import { Icon, Avatar, Editable, MenuItem, autosize, useMentions, Rich } from './ui.js';
+import { cls, ACCENTS, accentLabel, isHex, isHttpsUrl, isDoneTitle, fmtDateTime, byPos, plural, authorName, mrNumber, listLimit, blockedOf, unreadChat } from './lib.js';
 
 // ─── Drag and drop ───────────────────────────────────────────────────────────
 
@@ -179,7 +179,7 @@ export function Header() {
   const { board } = S;
   const me = board.memberById.get(S.me);
   const filters = S.fMembers.size + S.fLabels.size;
-  const unread = S.panel === 'chat' ? 0 : board.chat.filter((m) => m.id > S.chatRead && m.client !== clientId).length;
+  const { count: unread, mentions } = S.panel === 'chat' ? { count: 0, mentions: 0 } : unreadChat(board.chat, S.chatRead, S.me, clientId);
 
   return html`<header class="bar">
     <a class="brand" href="#" title="Mes tableaux" aria-label="Retour à mes tableaux"><img src="logo.webp" alt="" width="36" height="36" /></a>
@@ -208,8 +208,8 @@ export function Header() {
     <button type="button" class="bar-btn view-toggle" title=${S.view === 'canvas' ? 'Cartes (←)' : 'Dessin (→)'} onClick=${() => goTo(S.view === 'canvas' ? 'cards' : 'canvas')}>
       <${Icon} name=${S.view === 'canvas' ? 'kanban' : 'pencil-simple'} key=${S.view} /><span>${S.view === 'canvas' ? 'Cartes' : 'Dessin'}</span>
     </button>
-    <button type="button" class=${cls('bar-btn', S.panel === 'chat' && !S.panelClosing && 'on')} aria-label=${unread > 0 ? `Discussion, ${unread} non lus` : 'Discussion'} onClick=${() => togglePanel('chat')}>
-      <${Icon} name="chat-circle-dots" /><span>Discussion</span>${unread > 0 && html`<b class="pip alert">${unread > 9 ? '9+' : unread}</b>`}
+    <button type="button" class=${cls('bar-btn', S.panel === 'chat' && !S.panelClosing && 'on')} aria-label=${unread > 0 ? `Discussion, ${unread} non lus${mentions ? `, ${mentions} vous mentionnent` : ''}` : 'Discussion'} onClick=${() => togglePanel('chat')}>
+      <${Icon} name="chat-circle-dots" /><span>Discussion</span>${unread > 0 && html`<b class=${cls('pip alert', mentions && 'mention')}>${mentions ? '@' : ''}${unread > 9 ? '9+' : unread}</b>`}
     </button>
     <button type="button" class="bar-btn wide-only" aria-label="Partager" onClick=${() => openDialog('share')}>
       <${Icon} name="share-network" /><span>Partager</span>
@@ -240,6 +240,7 @@ function MainMenu() {
     <${MenuItem} icon="chart-line-up" onClick=${() => openDialog('bilan')}>Bilan<//>
     <${MenuItem} icon="trash" onClick=${() => openDialog('trash')}>Corbeille<//>
     <${MenuItem} icon="image" onClick=${() => openDialog('appearance')}>Apparence<//>
+    <${NotifyItems} />
     <hr />
     <${MenuItem} icon="sign-out" onClick=${() => (location.hash = '')}>Quitter le tableau<//>
     <${MenuItem}
@@ -254,6 +255,14 @@ function MainMenu() {
         })}
     >Supprimer le tableau<//>
   `;
+}
+
+/** System notifications for this device: off by default, then mentions of me, optionally every chat message. */
+function NotifyItems() {
+  if (typeof Notification === 'undefined') return null; // e.g. Safari on an iPhone, outside the home screen app
+  const mode = notifyMode();
+  return html`<${MenuItem} icon="bell" keepOpen checked=${Boolean(mode)} onClick=${() => setNotify(mode ? '' : 'mentions')}>${mode ? 'Notifications activées' : 'Activer les notifications'}<//>
+    ${mode && html`<${MenuItem} icon="chat-circle-dots" keepOpen checked=${mode === 'all'} onClick=${() => setNotify(mode === 'all' ? 'mentions' : 'all')}>Tous les messages<//>`}`;
 }
 
 function FilterMenu() {
@@ -659,6 +668,7 @@ function Chat() {
     markChatRead();
   }, [last?.id]);
 
+  const mention = useMentions(true);
   const send = (e) => {
     e.preventDefault();
     const field = e.target.elements.text;
@@ -677,24 +687,26 @@ function Chat() {
         const author = memberById.get(msg.by);
         const mine = msg.client === clientId;
         const lead = !before || before.client !== msg.client || before.by !== msg.by || before.ai !== msg.ai || msg.ts - before.ts > 5 * 60e3;
-        return html`<div key=${msg.id} class=${cls('msg', mine && 'mine', lead && 'lead')}>
+        return html`<div key=${msg.id} class=${cls('msg', mine && 'mine', lead && 'lead', !mine && msg.mentions?.[S.me] && 'for-me')}>
           ${lead &&
           html`<div class="msg-head">
             ${!mine && html`<${Avatar} member=${author} />`}<b>${mine ? 'Vous' : authorName(msg, author)}</b><time>${fmtDateTime(msg.ts)}</time>
           </div>`}
-          <div class="bubble">${msg.text}</div>
+          <div class="bubble"><${Rich} text=${msg.text} mentions=${msg.mentions} /></div>
         </div>`;
       })}
     </div>
     <form class="chat-form" onSubmit=${send}>
+      ${mention.list}
       <textarea
+        ...${mention.field}
         name="text"
         rows="1"
         maxlength="2000"
-        placeholder="Écrire un message…"
+        placeholder="Écrire… @ pour mentionner"
         aria-label="Message"
         onInput=${(e) => autosize(e.target)}
-        onKeyDown=${(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), e.target.form.requestSubmit())}
+        onKeyDown=${(e) => !mention.keyDown(e) && e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), e.target.form.requestSubmit())}
       />
       <button type="submit" class="btn primary square" aria-label="Envoyer"><${Icon} name="paper-plane-right" /></button>
     </form>

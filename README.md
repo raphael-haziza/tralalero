@@ -8,6 +8,7 @@ Open a link, pick your name, and everyone sees every change as it happens. The i
 
 - Lists and cards with drag and drop, labels, members, due dates, checklists, comments and covers
 - Live sync, presence, a team chat and an activity log
+- `@Prénom` mentions in the chat and in comments, an unread count on « Discussion » and in the tab title, and optional system notifications when you are mentioned
 - A shared whiteboard: shapes, sticky notes, text, arrows, freehand drawing and images, a « Maquette » kit of wireframe pieces (button, text field, navbar, card, table, image, phone and desktop frames) and live HTML/CSS/JS pages that run isolated from the board
 - A read-only « Vue client » link for a client or teacher: the board, cards, Bilan and whiteboard live, without the code, the chat or any way to edit; turned off or renewed from Partager
 - Search, filters, bulk actions, a trash bin and JSON import/export
@@ -17,7 +18,7 @@ Open a link, pick your name, and everyone sees every change as it happens. The i
 - A « Bilan » of the project: key figures, a burn-up chart, cards done per day and per member, cards waiting in review, blocked cards, downloadable as an image
 - Glass design over photo wallpapers, light and dark themes
 - Works offline and installs on a phone's home screen
-- An MCP server per board: Claude, ChatGPT or Gemini can do everything a person can, signed as `Claude (Marie)`, including drawing a mockup screen or an HTML page in one call
+- An MCP server per board: Claude, ChatGPT or Gemini can do everything a person can, signed as `Claude (Marie)`, including drawing a mockup screen or an HTML page in one call; at the start of a task it sees the messages that mention its user
 
 ## Tech Stack
 

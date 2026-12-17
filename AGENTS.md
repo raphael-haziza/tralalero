@@ -28,6 +28,7 @@ Live boards are in daily use: every change must keep existing boards working.
 | Card dialog | `public/js/card.js` |
 | Landing page and small dialogs (share, appearance, import/export…) | `public/js/dialogs.js` |
 | Whiteboard, « Maquette » wireframe kit, HTML shapes | `public/js/canvas.js` (the HTML frame page and its CSP: `FRAME` in `src/worker.js`) |
+| Mentions (`@Prénom`), unread counts, notifications | `lib.js` (parsing, counting), `useMentions`/`Rich` in `ui.js`, `alertFor()` in `store.js`; for AIs `inbox()` in `src/mcp.js` and `Board.aiRead()` |
 | « Vue client » read-only link | `watch()` and `Board.sockets()` in `src/worker.js`, `views` table in the Vault; `S.readOnly` in the browser |
 | Bilan dialog / its figures | `public/js/bilan.js` / `public/js/stats.js` |
 | JSON import/export, Markdown export | `public/js/import.js` |
@@ -46,6 +47,7 @@ Live boards are in daily use: every change must keep existing boards working.
 - **The MCP can do what a person can.** A new user action gets its MCP tool or field in `src/mcp.js`, with the same
   activity entry (`act:` row, French text) as the browser.
 - **The chat is confidential:** never include `chat:` rows in backups, exports or anything meant to be committed elsewhere.
+  Notifications are made by the browser from what it already received; nothing about the chat is sent anywhere else.
 - **Copies outlive boards.** The Vault keeps every board's automatic copies apart from the board; deleting a board never
   deletes them, and restoring one goes through the board's own `PUT /backup`, so it obeys the same checks.
 - **The client view only reads.** Its link is a random token, never the code, and reaches two things: a socket tagged

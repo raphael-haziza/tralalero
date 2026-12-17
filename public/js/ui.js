@@ -1,7 +1,7 @@
 // Shared UI building blocks.
 import { html, useState, useEffect, useLayoutEffect, useRef } from '../vendor/ui.js';
 import { S, closeDialog, closeMenu, dismissToast } from './store.js';
-import { cls, COLORS, COLOR_KEYS } from './lib.js';
+import { cls, COLORS, COLOR_KEYS, mentionQuery, mentionParts } from './lib.js';
 import icons from './icons.js';
 
 export const Icon = ({ name, class: extra }) =>
@@ -40,6 +40,58 @@ export function autosize(el) {
   if (!el) return;
   el.style.height = 'auto';
   el.style.height = el.scrollHeight + 2 + 'px';
+}
+
+/**
+ * « @ » suggestions for a textarea: the board's members whose name starts with what follows the « @ ».
+ * Spread `field` on the textarea and put `list` next to it, in a positioned parent (`up`: shown above it).
+ * The textarea's own onKeyDown runs only when `keyDown(e)` returns false.
+ */
+export function useMentions(up = false) {
+  const [hint, setHint] = useState(null); // { at, members, i, el }
+  const update = (el) => {
+    const found = !S.readOnly && mentionQuery(el.value.slice(0, el.selectionStart), S.board?.members || []);
+    setHint(found ? { ...found, i: 0, el } : null);
+  };
+  const pick = (member) => {
+    const { el, at } = hint;
+    const end = el.selectionStart;
+    el.value = `${el.value.slice(0, at)}@${member.name} ${el.value.slice(end)}`;
+    const caret = at + member.name.length + 2;
+    el.setSelectionRange(caret, caret);
+    el.focus();
+    autosize(el);
+    setHint(null);
+  };
+  const keyDown = (e) => {
+    if (!hint) return false;
+    const n = hint.members.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') setHint({ ...hint, i: (hint.i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n });
+    else if (e.key === 'Enter' || e.key === 'Tab') pick(hint.members[hint.i]);
+    else if (e.key === 'Escape') setHint(null);
+    else return false;
+    e.preventDefault();
+    e.stopPropagation(); // Échap closes the list, not the dialog around it
+    return true;
+  };
+  const list =
+    hint &&
+    html`<div class=${cls('menu mention-menu', up && 'up')} role="listbox" aria-label="Mentionner">
+      ${hint.members.map(
+        (m, i) => html`<button type="button" key=${m.id} role="option" tabindex="-1" aria-selected=${i === hint.i} class=${cls('menu-item', i === hint.i && 'active')} onPointerDown=${(e) => (e.preventDefault(), pick(m))}>
+          <${Avatar} member=${m} /><span class="grow">${m.name}</span>
+        </button>`,
+      )}
+    </div>`;
+  return { list, keyDown, field: { onKeyUp: (e) => !['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) && update(e.target), onClick: (e) => update(e.target), onBlur: () => setHint(null) } };
+}
+
+/** A message or comment's text, mentions shown as name chips (mine stand out). */
+export function Rich({ text, mentions }) {
+  if (!mentions) return text;
+  return mentionParts(text, mentions, S.board?.members || []).map((part) =>
+    typeof part === 'string' ? part : html`<span class=${cls('mention', part.member.id === S.me && 'me')}>${part.text}</span>`,
+  );
 }
 
 /**

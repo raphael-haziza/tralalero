@@ -1153,3 +1153,14 @@ a.prop { text-decoration: none; }
 .copies li { padding: 4px 4px 4px 10px; }
 .lost { margin-top: 18px; animation: rise 0.3s var(--ease) backwards; }
 .lost .hint, .lost .copies { margin-top: 8px; }
+
+/* Mentions: « @Inès » chips, the « @ » suggestion list, and messages that name me */
+.mention { padding: 0 2px; border-radius: var(--r-s); background: var(--signal-wash); color: var(--accent); font-weight: 600; }
+.mention.me { background: var(--accent); color: var(--accent-ink); }
+.msg.mine .bubble .mention { background: color-mix(in srgb, var(--accent-ink) 22%, transparent); color: inherit; }
+.msg.for-me .bubble { box-shadow: inset 3px 0 0 var(--accent); }
+.chat-form, .mentionable { position: relative; }
+.menu.mention-menu { position: absolute; top: calc(100% + 4px); left: 38px; min-width: 200px; transform-origin: top left; }
+.menu.mention-menu.up { top: auto; bottom: calc(100% + 4px); left: 10px; transform-origin: bottom left; }
+.menu-item.active { background: var(--hover); }
+.pip.alert.mention { background: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }

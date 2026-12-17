@@ -1,8 +1,8 @@
-// Checks for the Bilan figures, the Markdown export, merge-request links and « Bloqué » in JSON import/export, list limits, copy dates.
+// Checks for the Bilan figures, the Markdown export, merge-request links and « Bloqué » in JSON import/export, list limits, copy dates, mentions and unread counts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyOp, opsError } from '../public/js/ops.js';
-import { byPos, fmtCopy, listLimit, limitActivity, blockActivity } from '../public/js/lib.js';
+import { byPos, fmtCopy, listLimit, limitActivity, blockActivity, findMentions, mentionParts, mentionQuery, unreadChat, incomingMessages } from '../public/js/lib.js';
 import { planImport, exportBoard, exportMarkdown } from '../public/js/import.js';
 import { listRoles, moves, boardStats, fmtDuration } from '../public/js/stats.js';
 
@@ -237,4 +237,54 @@ test('automatic copies are named by when they were taken', () => {
   assert.equal(fmtCopy(new Date(2027, 0, 6, 14).getTime(), now), 'aujourd’hui 14 h');
   assert.equal(fmtCopy(new Date(2027, 0, 5, 18, 5).getTime(), now), 'hier 18 h 05');
   assert.equal(fmtCopy(new Date(2027, 0, 4, 23).getTime(), now), 'lun. 4 janv.');
+});
+
+const people = [
+  { id: 'a', name: 'Marie' },
+  { id: 'b', name: 'Marie Curie' },
+  { id: 'c', name: 'Inès' },
+];
+
+test('mentions: names after @, longest first, not inside addresses', () => {
+  assert.deepEqual(findMentions('Salut @inès et @Marie Curie, voir mail@Inès.fr', people), { c: true, b: true });
+  assert.deepEqual(findMentions('@Marie: tu relis ?', people), { a: true });
+  assert.equal(findMentions('personne ici, @Bob', people), undefined);
+  assert.deepEqual(mentionParts('Merci @Inès !', { c: true }, people), ['Merci ', { member: people[2], text: '@Inès' }, ' !']);
+  assert.deepEqual(mentionParts('Merci @Inès !', undefined, people), ['Merci @Inès !'], 'only the members the row mentions become chips');
+});
+
+test('mentions: the @ suggestions follow what is typed before the caret', () => {
+  assert.deepEqual(mentionQuery('ok @', people).members.map((m) => m.id), ['a', 'b', 'c']);
+  assert.deepEqual(mentionQuery('ok @mar', people), { at: 3, members: [people[0], people[1]] });
+  assert.deepEqual(mentionQuery('ok @cur', people).members, [people[1]], 'any word of the name');
+  assert.equal(mentionQuery('mail@m', people), null);
+  assert.equal(mentionQuery('ok @zz', people), null);
+});
+
+test('unread: messages after the read mark from other devices, mentions of me apart', () => {
+  const chat = [
+    { id: '1', client: 'x', text: 'vieux' },
+    { id: '2', client: 'me', text: 'le mien' },
+    { id: '3', client: 'x', text: '@Inès', mentions: { c: true } },
+    { id: '4', client: 'y', text: 'salut' },
+  ];
+  assert.deepEqual(unreadChat(chat, '1', 'c', 'me'), { count: 2, mentions: 1 });
+  assert.deepEqual(unreadChat(chat, '4', 'c', 'me'), { count: 0, mentions: 0 });
+  assert.deepEqual(unreadChat(chat, '', undefined, 'me'), { count: 3, mentions: 0 });
+});
+
+test('incoming messages: new chat rows and comments from others, for notifications', () => {
+  const ops = [
+    { k: 'chat:1', v: { text: 'hello', client: 'x', mentions: { c: true } } },
+    { k: 'chat:2', v: { text: 'mine', client: 'me' } },
+    { k: 'card:k', p: { comments: { q: { text: 'à relire @Inès', by: 'a', mentions: { c: true } }, r: null } } },
+    { k: 'card:k', p: { comments: { s: { text: 'my own', by: 'c' } } } },
+    { k: 'card:k', p: { comments: { t: { text: 'my AI', by: 'c', ai: 'Claude' } } } },
+    { k: 'card:k', p: { title: 'x' } },
+    { k: 'chat:3', d: 1 },
+  ];
+  assert.deepEqual(
+    incomingMessages(ops, 'c', 'me').map((x) => [x.row.text, x.card]),
+    [['hello', undefined], ['à relire @Inès', 'k'], ['my AI', 'k']],
+  );
 });

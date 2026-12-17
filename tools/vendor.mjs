@@ -41,7 +41,7 @@ const icons = [
   'clock-counter-clockwise', 'sign-out', 'cloud-slash', 'cloud-arrow-up', 'arrow-u-up-left',
   'user-circle', 'list-plus', 'arrow-bend-down-right',
   'cursor', 'circle', 'arrow-up-right', 'line-segment', 'text-t', 'note-blank', 'minus', 'crosshair-simple', 'kanban', 'arrow-counter-clockwise',
-  'git-merge', 'chart-line-up', 'gauge', 'prohibit', 'eye', 'layout', 'code',
+  'git-merge', 'chart-line-up', 'gauge', 'prohibit', 'eye', 'layout', 'code', 'bell',
   'check-circle-fill', 'warning-circle-fill', 'info-fill',
 ];
 const root = 'node_modules/@phosphor-icons/core/assets';

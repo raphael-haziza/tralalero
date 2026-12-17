@@ -868,3 +868,46 @@ test('MCP: a mockup screen and a live HTML page in one call, size-capped', async
   await hourly(Date.UTC(2031, 0, 1, 10));
   assert.equal((await copies(id)).copies.length, 1);
 });
+
+test('MCP: mentions are made from @Name, and each AI gets the new messages for its member once', async () => {
+  const id = newCode();
+  await create(id, {
+    meta: { title: 'Mentions' },
+    'member:m1': { name: 'Inès', color: '#e11d48' },
+    'member:m2': { name: 'Léo', color: '#2563eb' },
+    'list:l1': { title: 'À faire', pos: 1000 },
+    'card:c1': { list: 'l1', pos: 1000, title: 'Page contact', at: 1 },
+    'chat:000000001aaaa': { text: 'vieux message sans mention', by: 'm2', client: 'z', ts: 1 },
+  });
+  let n = 0;
+  const call = async (as, name, args = {}) => {
+    const res = await api(`${id}/mcp?as=${as}`, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method: 'tools/call', params: { name, arguments: args } }) });
+    const r = (await res.json()).result;
+    return { text: r.content[0].text, error: Boolean(r.isError) };
+  };
+
+  // Léo's AI writes to Inès in the chat and on the card: proper mentions.
+  assert.match((await call('m2', 'send_chat_message', { text: '@Inès la page contact est prête à relire' })).text, /mentioning Inès/);
+  assert.ok(!(await call('m2', 'add_comment', { card: 'Page contact', text: 'Relecture demandée à @inès' })).error);
+  const rows = await snapshot(id);
+  const chat = Object.entries(rows).filter(([k, v]) => k.startsWith('chat:') && v.mentions);
+  assert.deepEqual(chat.map(([, v]) => v.mentions), [{ m1: true }]);
+  assert.deepEqual(Object.values(rows['card:c1'].comments)[0].mentions, { m1: true });
+
+  // Inès's AI sees both at the top of get_board, once.
+  const first = (await call('m1', 'get_board')).text;
+  assert.match(first, /^2 new messages for Inès since your last read:\n/);
+  assert.match(first, /\(Léo\), [\d-T:]+, in the chat: @Inès la page contact est prête à relire/);
+  assert.match(first, /on « Page contact » \[c1\]: Relecture demandée à @inès/);
+  assert.doesNotMatch((await call('m1', 'get_board')).text, /new message/, 'read once, then marked read');
+  assert.doesNotMatch((await call('m2', 'get_board')).text, /new message/, 'nothing for Léo');
+
+  // The mark is per member and server-side: a new mention shows in get_chat, for any of Inès's AIs.
+  await call('m2', 'add_comment', { card: 'c1', text: 'Et le formulaire, @Inès ?' });
+  await call('m1', 'add_comment', { card: 'c1', text: 'Note pour moi @Inès' }); // her own AI: not news to it
+  const chatView = (await call('m1', 'get_chat')).text;
+  assert.match(chatView, /^1 new message for Inès since your last read:\n- .*Et le formulaire, @Inès \?/);
+  assert.match(chatView, /vieux message sans mention/, 'then the chat as before');
+  assert.doesNotMatch((await call('m1', 'get_chat')).text, /new message/);
+  assert.doesNotMatch((await call('nobody', 'get_board')).text, /new message/, 'an anonymous AI has no inbox');
+});
